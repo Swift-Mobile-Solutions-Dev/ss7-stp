@@ -15,6 +15,9 @@ const siSCCP = 3
 // SCCPStats counts SCCP routing outcomes.
 type SCCPStats struct {
 	Routed, Malformed, Unroutable, Returned atomic.Uint64
+	// GTTHit and GTTMiss count plain GT translations that did / did not find
+	// a route (MAP-rule routing is counted separately by maprouter).
+	GTTHit, GTTMiss atomic.Uint64
 }
 
 // routeSCCP handles one inbound DATA payload: decode, GTT, forward. On a
@@ -29,6 +32,9 @@ func (s *Server) routeSCCP(from *ASP, d *m3ua.ProtocolData) {
 	m, err := sccp.Decode(d.Data)
 	if err != nil {
 		s.SCCP.Malformed.Add(1)
+		return
+	}
+	if s.Sec != nil && !s.screen(d.OPC, m) {
 		return
 	}
 	// Application-aware (TCAP/MAP key) routing takes precedence over GTT;
@@ -49,6 +55,11 @@ func (s *Server) routeSCCP(from *ASP, d *m3ua.ProtocolData) {
 			return
 		}
 		res, err = s.GTT.Route(m, s.Dest)
+		if err != nil {
+			s.SCCP.GTTMiss.Add(1)
+		} else {
+			s.SCCP.GTTHit.Add(1)
+		}
 	}
 	if err != nil {
 		s.SCCP.Unroutable.Add(1)

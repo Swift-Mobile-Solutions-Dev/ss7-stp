@@ -92,6 +92,8 @@ const (
 // Stats holds drop/traffic telemetry.
 type Stats struct {
 	Malformed, Unexpected, DataIn, DataOut, Dropped atomic.Uint64
+	// DUNA and DAVA count accepted destination unavailable/available messages.
+	DUNA, DAVA atomic.Uint64
 }
 
 // ASP drives one M3UA association through the ASP state machine. It can act

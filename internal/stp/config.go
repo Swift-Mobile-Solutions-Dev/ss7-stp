@@ -12,12 +12,16 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/config"
+
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/security"
 )
 
 // Config extends the shared roaming-core schema with STP settings.
 type Config struct {
 	config.Config `yaml:",inline"`
 	STP           Section `yaml:"stp"`
+	// Security configures SCCP/MAP signaling screening (optional).
+	Security security.Config `yaml:"security"`
 }
 
 // Section holds STP-specific settings.
@@ -99,6 +103,9 @@ func (c *Config) Validate() error {
 		if _, ok := known[name]; !ok {
 			return fmt.Errorf("stp.destination_peers: dpc %d refers to unknown peer %q", dpc, name)
 		}
+	}
+	if err := c.Security.Validate(); err != nil {
+		return err
 	}
 	if err := s.validateMAP(); err != nil {
 		return err

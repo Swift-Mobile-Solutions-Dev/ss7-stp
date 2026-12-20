@@ -79,8 +79,10 @@ func (a *ASP) handleSSNM(m *m3ua.Message, st ASPState) {
 		switch m.Type {
 		case m3ua.TypeDUNA:
 			ok = a.cfg.Dest.Set(p.PC, DestUnavailable)
+			a.cfg.Stats.DUNA.Add(1)
 		case m3ua.TypeDAVA:
 			ok = a.cfg.Dest.Set(p.PC, DestAvailable)
+			a.cfg.Stats.DAVA.Add(1)
 		case m3ua.TypeDUPU:
 			ok = a.cfg.Dest.Set(p.PC, DestUserUnavailable)
 		case m3ua.TypeDAUD:

@@ -14,6 +14,7 @@ import (
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/config/yamlprovider"
 
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/m3ua"
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/security"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/stp"
 )
 
@@ -23,7 +24,8 @@ func run() int {
 	path := flag.String("config", "configs/example.yaml", "path to YAML configuration")
 	validate := flag.Bool("validate", false, "validate the configuration and exit")
 	flag.Parse()
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	// PII-masking handler: no raw IMSI/MSISDN reaches the logs.
+	log := slog.New(security.NewMaskingHandler(slog.NewJSONHandler(os.Stderr, nil)))
 
 	if *validate {
 		raw, err := os.ReadFile(*path)
@@ -56,6 +58,9 @@ func run() int {
 	if srv.MAP, err = cfg.STP.NewMAPRouter(); err != nil {
 		log.Error("map routing config invalid", "err", err)
 		return 1
+	}
+	if cfg.Security.Enabled {
+		srv.Sec = security.NewEngine()
 	}
 
 	if cfg.STP.HTTPListen != "" {
