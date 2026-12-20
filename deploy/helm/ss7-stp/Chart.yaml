@@ -1,0 +1,10 @@
+apiVersion: v2
+name: ss7-stp
+description: SS7 SIGTRAN (M3UA/SCCP/TCAP/MAP) Signaling Transfer Point and MAP Router
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/Swift-Mobile-Solutions-Dev/ss7-stp
+sources:
+  - https://github.com/Swift-Mobile-Solutions-Dev/ss7-stp
+license: Apache-2.0

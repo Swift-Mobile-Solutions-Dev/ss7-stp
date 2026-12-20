@@ -1,0 +1,63 @@
+# E2E topology: VLR/MSC <-> ss7-stp <-> HLR-A (00101*) / HLR-B (00102*).
+# Documentation addresses (RFC 5737), documentation point codes and test IMSIs
+# only. Each peer is identified by its (simulated) association source address.
+stp:
+  point_code: 1000
+  network_indicator: 2
+  listen: "192.0.2.10:2905"
+  heartbeat_interval: 100ms
+  heartbeat_timeout: 2s
+  routing_contexts: [1]
+  destination_peers: {2001: vlr, 2002: hlr-a, 2003: hlr-b, 2004: partner}
+  map:
+    rules:
+      # Application-aware routing by subscriber key (ISD is deliberately
+      # absent: it flows HLR -> VLR and is routed on the Called GT).
+      - {name: hlr-a-imsi, ops: [2, 3, 23, 56, 44], key: imsi, prefix: "00101", dpc: 2002, ssn: 6}
+      - {name: hlr-b-imsi, ops: [2, 3, 23, 56, 44], key: imsi, prefix: "00102", dpc: 2003, ssn: 6}
+      - {name: hlr-a-msisdn, ops: [45], key: msisdn, prefix: "9999910", dpc: 2002, ssn: 6}
+      - {name: hlr-b-msisdn, ops: [45], key: msisdn, prefix: "9999920", dpc: 2003, ssn: 6}
+  gtt:
+    rules:
+      - {name: e214-hlr-a, np: e214, prefix: "99999101", dests: [{dpc: 2002, ssn: 6}]}
+      - {name: e214-hlr-b, np: e214, prefix: "99999102", dests: [{dpc: 2003, ssn: 6}]}
+      - {name: e164-hlr-a, np: e164, prefix: "9999910", dests: [{dpc: 2002, ssn: 6}]}
+      - {name: e164-hlr-b, np: e164, prefix: "9999920", dests: [{dpc: 2003, ssn: 6}]}
+      - {name: e164-vlr, np: e164, prefix: "9999900", dests: [{dpc: 2001, ssn: 7}]}
+      - {name: e164-partner, np: e164, prefix: "9999940", dests: [{dpc: 2004, ssn: 7}]}
+      # Primary HLR-A, secondary HLR-B: failover when DPC 2002 is unavailable.
+      - name: e164-failover
+        np: e164
+        prefix: "9999930"
+        dests:
+          - {dpc: 2002, ssn: 6, priority: 0}
+          - {dpc: 2003, ssn: 6, priority: 1}
+
+security:
+  enabled: true
+  calling_gts: ["99999", "00101"]
+  called_gts: ["99999", "00101"]
+  trusted_opcs: [2001, 2002, 2003]   # home network nodes; 2004 is a partner
+  origin_bindings:
+    2001: ["9999900"]
+    2002: ["9999910", "9999930"]
+    2003: ["9999920"]
+    2004: ["9999940"]
+
+peers:
+  - {name: vlr, address: "198.51.100.10:2905"}
+  - {name: hlr-a, address: "198.51.100.20:2905"}
+  - {name: hlr-b, address: "198.51.100.30:2905"}
+  - {name: partner, address: "198.51.100.40:2905"}
+  - {name: rogue, address: "198.51.100.50:2905"}
+
+routes:
+  imsi:
+    - {match: "00101", peer: hlr-a}
+    - {match: "00102", peer: hlr-b}
+  gt: []
+  apn: []
+
+allowlist:
+  cidrs: ["198.51.100.0/24"]
+  point_codes: [2001, 2002, 2003, 2004]   # the rogue peer's OPC is absent
