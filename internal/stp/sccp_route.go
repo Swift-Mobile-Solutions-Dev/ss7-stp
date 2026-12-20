@@ -31,7 +31,25 @@ func (s *Server) routeSCCP(from *ASP, d *m3ua.ProtocolData) {
 		s.SCCP.Malformed.Add(1)
 		return
 	}
-	res, err := s.GTT.Route(m, s.Dest)
+	// Application-aware (TCAP/MAP key) routing takes precedence over GTT;
+	// when no MAP rule applies the message falls through to GTT.
+	var res *gtt.Result
+	if s.MAP != nil {
+		dec, merr := s.MAP.Route(m, d.OPC, s.Dest)
+		switch {
+		case merr != nil:
+			err = merr
+		case dec != nil:
+			res = &gtt.Result{DPC: dec.DPC, Msg: dec.Msg, Rule: dec.Rule}
+		}
+	}
+	if res == nil && err == nil {
+		if s.GTT == nil {
+			s.Stats.Dropped.Add(1)
+			return
+		}
+		res, err = s.GTT.Route(m, s.Dest)
+	}
 	if err != nil {
 		s.SCCP.Unroutable.Add(1)
 		var re *gtt.RouteError

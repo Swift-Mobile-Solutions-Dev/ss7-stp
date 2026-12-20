@@ -34,6 +34,9 @@ type Section struct {
 	// that carries traffic toward it (used when forwarding translated SCCP).
 	DestinationPeers map[uint32]string `yaml:"destination_peers"`
 
+	// MAP configures application-aware MAP routing (optional).
+	MAP MAPSection `yaml:"map"`
+
 	// ASPUPTimeout closes associations that stay ASP-Down this long (default 30s).
 	ASPUPTimeout time.Duration `yaml:"aspup_timeout"`
 	// MaxAssociations caps concurrent associations in total (default 256).
@@ -96,6 +99,9 @@ func (c *Config) Validate() error {
 		if _, ok := known[name]; !ok {
 			return fmt.Errorf("stp.destination_peers: dpc %d refers to unknown peer %q", dpc, name)
 		}
+	}
+	if err := s.validateMAP(); err != nil {
+		return err
 	}
 	if s.HeartbeatInterval < 0 || s.HeartbeatTimeout < 0 {
 		return errors.New("stp heartbeat durations must not be negative")

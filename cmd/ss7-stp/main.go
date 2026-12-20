@@ -52,6 +52,11 @@ func run() int {
 	}
 	cfg := store.Load().Value
 	srv := stp.NewServer(store, log)
+	var err error
+	if srv.MAP, err = cfg.STP.NewMAPRouter(); err != nil {
+		log.Error("map routing config invalid", "err", err)
+		return 1
+	}
 
 	if cfg.STP.HTTPListen != "" {
 		go func() {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/gtt"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/m3ua"
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/maprouter"
 )
 
 // Server accepts M3UA associations (SG role), enforcing fail-closed peer
@@ -32,6 +33,8 @@ type Server struct {
 	// GTT, when set, routes inbound SCCP traffic. SCCP counts the outcomes.
 	GTT  *gtt.Engine
 	SCCP SCCPStats
+	// MAP, when set, applies TCAP/MAP key routing ahead of GTT.
+	MAP *maprouter.Router
 
 	Rejected atomic.Uint64
 	ready    atomic.Bool
@@ -278,7 +281,7 @@ func (s *Server) onData(from *ASP, d *m3ua.ProtocolData) {
 		s.Stats.Dropped.Add(1)
 		return
 	}
-	if s.GTT != nil {
+	if s.GTT != nil || s.MAP != nil {
 		s.routeSCCP(from, d)
 	}
 }
@@ -318,6 +321,17 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	c("ss7stp_sccp_malformed_total", s.SCCP.Malformed.Load())
 	c("ss7stp_sccp_unroutable_total", s.SCCP.Unroutable.Load())
 	c("ss7stp_sccp_returned_total", s.SCCP.Returned.Load())
+	if m := s.MAP; m != nil {
+		c("ss7stp_map_routed_total", m.Stats.Routed.Load())
+		c("ss7stp_map_followed_total", m.Stats.Followed.Load())
+		c("ss7stp_map_passed_total", m.Stats.Passed.Load())
+		c("ss7stp_map_malformed_total", m.Stats.Malformed.Load())
+		c("ss7stp_map_untracked_total", m.Stats.Untracked.Load())
+		c("ss7stp_map_unroutable_total", m.Stats.Unroutable.Load())
+		c("ss7stp_tcap_tx_evicted_total", m.Tracker.Stats.Evicted.Load())
+		c("ss7stp_tcap_tx_expired_total", m.Tracker.Stats.Expired.Load())
+		fmt.Fprintf(w, "# TYPE ss7stp_tcap_tx_active gauge\nss7stp_tcap_tx_active %d\n", m.Tracker.Len())
+	}
 	c("ss7stp_config_rejected_total", s.Store.Errors())
 	if snap := s.Store.Load(); snap != nil {
 		fmt.Fprintf(w, "# TYPE ss7stp_config_version gauge\nss7stp_config_version %d\n", snap.Version)
