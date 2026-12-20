@@ -1,0 +1,30 @@
+# Example ss7-stp configuration. Uses RFC 5737 documentation addresses,
+# documentation point codes and test IMSIs only.
+stp:
+  point_code: 1000          # local STP point code (documentation value)
+  network_indicator: 2      # national
+  listen: "192.0.2.10:2905" # SCTP, M3UA well-known port
+  http_listen: "127.0.0.1:9090" # /healthz /readyz /metrics
+  heartbeat_interval: 30s
+  heartbeat_timeout: 60s
+  routing_contexts: [1]
+
+peers:
+  - name: asp-a
+    address: "198.51.100.10:2905"
+  - name: asp-b
+    address: "203.0.113.10:2905"
+
+routes:
+  imsi:
+    - match: "00101"
+      peer: asp-a
+  gt:
+    - match: "99999"
+      peer: asp-b
+  apn: []
+
+# Fail closed: empty lists deny everything.
+allowlist:
+  cidrs: ["198.51.100.0/24", "203.0.113.0/24"]
+  point_codes: [2001, 2002]
