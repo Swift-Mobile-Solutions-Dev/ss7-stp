@@ -40,6 +40,9 @@ func TestConfigRejects(t *testing.T) {
 		"unknown":   "bogus: 1\n",
 		"nopc":      "stp: {listen: '192.0.2.1:2905'}\n",
 		"badlisten": "stp: {point_code: 1, listen: nope}\n",
+		"dpc0":      "stp: {point_code: 1, listen: '192.0.2.1:2905', destination_peers: {0: a}}\npeers: [{name: a, address: '192.0.2.2:2905'}]\n",
+		"dpc14bit":  "stp: {point_code: 1, listen: '192.0.2.1:2905', destination_peers: {16384: a}}\npeers: [{name: a, address: '192.0.2.2:2905'}]\n",
+		"unkpeer":   "stp: {point_code: 1, listen: '192.0.2.1:2905', destination_peers: {2002: ghost}}\npeers: [{name: a, address: '192.0.2.2:2905'}]\n",
 	} {
 		c, err := Parse([]byte(y))
 		if err == nil {

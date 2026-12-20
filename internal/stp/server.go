@@ -17,6 +17,7 @@ import (
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/config"
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/peer"
 
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/gtt"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/m3ua"
 )
 
@@ -28,6 +29,9 @@ type Server struct {
 	Dest     *DestTable
 	Stats    *Stats
 	Log      *slog.Logger
+	// GTT, when set, routes inbound SCCP traffic. SCCP counts the outcomes.
+	GTT  *gtt.Engine
+	SCCP SCCPStats
 
 	Rejected atomic.Uint64
 	ready    atomic.Bool
@@ -269,9 +273,13 @@ func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
 
 // onData screens inbound DATA against the point-code allowlist. Forwarding
 // (SCCP/TCAP/MAP routing) is implemented by later milestones.
-func (s *Server) onData(_ *ASP, d *m3ua.ProtocolData) {
+func (s *Server) onData(from *ASP, d *m3ua.ProtocolData) {
 	if !s.allowPC(d.OPC) {
 		s.Stats.Dropped.Add(1)
+		return
+	}
+	if s.GTT != nil {
+		s.routeSCCP(from, d)
 	}
 }
 
@@ -306,6 +314,10 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	c("ss7stp_m3ua_data_in_total", s.Stats.DataIn.Load())
 	c("ss7stp_m3ua_data_out_total", s.Stats.DataOut.Load())
 	c("ss7stp_m3ua_dropped_total", s.Stats.Dropped.Load())
+	c("ss7stp_sccp_routed_total", s.SCCP.Routed.Load())
+	c("ss7stp_sccp_malformed_total", s.SCCP.Malformed.Load())
+	c("ss7stp_sccp_unroutable_total", s.SCCP.Unroutable.Load())
+	c("ss7stp_sccp_returned_total", s.SCCP.Returned.Load())
 	c("ss7stp_config_rejected_total", s.Store.Errors())
 	if snap := s.Store.Load(); snap != nil {
 		fmt.Fprintf(w, "# TYPE ss7stp_config_version gauge\nss7stp_config_version %d\n", snap.Version)

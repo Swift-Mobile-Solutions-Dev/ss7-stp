@@ -8,6 +8,8 @@ stp:
   heartbeat_interval: 30s
   heartbeat_timeout: 60s
   routing_contexts: [1]
+  destination_peers:        # DPC -> peer carrying traffic toward it
+    2002: asp-b
 
 peers:
   - name: asp-a

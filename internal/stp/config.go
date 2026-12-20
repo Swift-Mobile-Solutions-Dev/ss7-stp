@@ -30,6 +30,10 @@ type Section struct {
 	HeartbeatTimeout  time.Duration `yaml:"heartbeat_timeout"`
 	RoutingContexts   []uint32      `yaml:"routing_contexts"`
 
+	// DestinationPeers maps a destination point code to the configured peer
+	// that carries traffic toward it (used when forwarding translated SCCP).
+	DestinationPeers map[uint32]string `yaml:"destination_peers"`
+
 	// ASPUPTimeout closes associations that stay ASP-Down this long (default 30s).
 	ASPUPTimeout time.Duration `yaml:"aspup_timeout"`
 	// MaxAssociations caps concurrent associations in total (default 256).
@@ -79,6 +83,18 @@ func (c *Config) Validate() error {
 	if s.HTTPListen != "" {
 		if _, _, err := net.SplitHostPort(s.HTTPListen); err != nil {
 			return fmt.Errorf("stp.http_listen: %w", err)
+		}
+	}
+	known := make(map[string]struct{}, len(c.Peers))
+	for _, p := range c.Peers {
+		known[p.Name] = struct{}{}
+	}
+	for dpc, name := range s.DestinationPeers {
+		if dpc == 0 || dpc > 0x3fff {
+			return fmt.Errorf("stp.destination_peers: dpc %d must be in 1..16383", dpc)
+		}
+		if _, ok := known[name]; !ok {
+			return fmt.Errorf("stp.destination_peers: dpc %d refers to unknown peer %q", dpc, name)
 		}
 	}
 	if s.HeartbeatInterval < 0 || s.HeartbeatTimeout < 0 {

@@ -97,6 +97,7 @@ type Stats struct {
 // ASP drives one M3UA association through the ASP state machine. It can act
 // as the ASP (client) or as the SG side (server) of the association.
 type ASP struct {
+	seq   uint64 // creation-ordered id, gives AS members a stable order
 	cfg   ASPConfig
 	conn  m3ua.Conn
 	log   *slog.Logger
@@ -116,6 +117,8 @@ type ASP struct {
 	events    chan ASPState
 }
 
+var aspSeq atomic.Uint64
+
 // ErrNotActive is returned when sending DATA on a non-active ASP.
 var ErrNotActive = errors.New("stp: asp not active")
 
@@ -133,7 +136,7 @@ func NewASP(conn m3ua.Conn, cfg ASPConfig) *ASP {
 	if cfg.TrafficMode == 0 {
 		cfg.TrafficMode = m3ua.TrafficLoadshare
 	}
-	a := &ASP{cfg: cfg, conn: conn, log: cfg.Logger, done: make(chan struct{}), events: make(chan ASPState, 16)}
+	a := &ASP{seq: aspSeq.Add(1), cfg: cfg, conn: conn, log: cfg.Logger, done: make(chan struct{}), events: make(chan ASPState, 16)}
 	if cfg.Registry != nil {
 		cfg.Registry.Register(cfg.Name)
 	}

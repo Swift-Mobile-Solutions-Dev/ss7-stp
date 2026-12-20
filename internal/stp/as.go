@@ -1,6 +1,7 @@
 package stp
 
 import (
+	"sort"
 	"sync"
 	"sync/atomic"
 )
@@ -78,7 +79,8 @@ func (a *AS) Update(p *ASP, s ASPState) {
 	}
 }
 
-// ActiveASPs returns the members currently Active.
+// ActiveASPs returns the members currently Active, ordered by ASP creation
+// id so index-based selection (e.g. by SLS) is deterministic.
 func (a *AS) ActiveASPs() []*ASP {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -88,6 +90,7 @@ func (a *AS) ActiveASPs() []*ASP {
 			out = append(out, p)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
 	return out
 }
 
