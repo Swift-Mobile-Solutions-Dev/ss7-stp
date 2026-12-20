@@ -27,6 +27,20 @@ stp:
         dpc: 2002
         ssn: 8
 
+security:                   # SCCP/MAP signaling screening (GSMA FS.11/FS.19 baseline)
+  enabled: false            # when true every list below is fail-closed
+  calling_gts: ["99999", "00101"]   # permitted Calling Party GT prefixes
+  called_gts: ["99999", "00101"]    # permitted Called Party GT prefixes
+  trusted_opcs: [2001]              # may originate restricted MAP operations
+  # restricted_ops: [7, 62, 65, 70, 71]  # default: ISD, ATSI, ATM, PSI, ATI
+  origin_bindings:                  # OPC -> Calling GT prefixes it may use
+    2001: ["99999"]
+    2002: ["00101"]
+  peer_rate: {rate: 1000, burst: 2000}   # messages/s per originating OPC
+  op_rates:                              # per-OPC velocity limits per MAP opcode
+    45: {rate: 50, burst: 100}           # SendRoutingInfoForSM
+    56: {rate: 50, burst: 100}           # SendAuthenticationInfo
+
 peers:
   - name: asp-a
     address: "198.51.100.10:2905"

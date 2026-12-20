@@ -20,7 +20,7 @@ func msg(typ uint8, np uint8, digits string) *sccp.Message {
 	}
 }
 
-func engine(t *testing.T, rules ...Rule) *Engine {
+func engine(t testing.TB, rules ...Rule) *Engine {
 	t.Helper()
 	tb, err := Build(rules)
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/gtt"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/m3ua"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/maprouter"
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/security"
 )
 
 // Server accepts M3UA associations (SG role), enforcing fail-closed peer
@@ -35,6 +36,9 @@ type Server struct {
 	SCCP SCCPStats
 	// MAP, when set, applies TCAP/MAP key routing ahead of GTT.
 	MAP *maprouter.Router
+	// Sec, when set, screens inbound SCCP/MAP traffic (fail closed) ahead of
+	// MAP and GTT routing.
+	Sec *security.Engine
 
 	Rejected atomic.Uint64
 	ready    atomic.Bool
@@ -281,7 +285,7 @@ func (s *Server) onData(from *ASP, d *m3ua.ProtocolData) {
 		s.Stats.Dropped.Add(1)
 		return
 	}
-	if s.GTT != nil || s.MAP != nil {
+	if s.GTT != nil || s.MAP != nil || s.Sec != nil {
 		s.routeSCCP(from, d)
 	}
 }
@@ -344,6 +348,7 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 		}
 		fmt.Fprintf(w, "ss7stp_peer_up{peer=%q} %d\n", p.Name, v)
 	}
+	s.carrierMetrics(w)
 }
 
 // ListenHTTP serves the HTTP handler until ctx is cancelled.
