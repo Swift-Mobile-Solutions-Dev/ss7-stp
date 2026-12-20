@@ -10,6 +10,22 @@ stp:
   routing_contexts: [1]
   destination_peers:        # DPC -> peer carrying traffic toward it
     2002: asp-b
+  map:                      # application-aware TCAP/MAP routing (optional)
+    max_transactions: 100000
+    transaction_ttl: 30s
+    rules:                  # key: imsi | msisdn | sca; ops are MAP opcodes
+      - name: hlr-test-imsi
+        ops: [2, 3, 7, 23, 56]   # UL, CL, ISD, UGL, SAI
+        key: imsi
+        prefix: "99999"
+        dpc: 2002
+        ssn: 6
+      - name: smsc-test-sca
+        ops: [44, 46]            # MT-ForwardSM, MO-ForwardSM
+        key: sca
+        prefix: "99999000"
+        dpc: 2002
+        ssn: 8
 
 peers:
   - name: asp-a
