@@ -27,6 +27,14 @@ stp:
         dpc: 2002
         ssn: 8
 
+  gtt:                      # Global Title Translation (optional, hot-reloadable)
+    rules:                  # np: e164 | e212 | e214; omit nai to match any
+      - name: e214-test-mgt
+        np: e214
+        prefix: "99999"
+        dests:              # lower priority is tried first (failover)
+          - {dpc: 2002, ssn: 6, priority: 0}
+
 security:                   # SCCP/MAP signaling screening (GSMA FS.11/FS.19 baseline)
   enabled: false            # when true every list below is fail-closed
   calling_gts: ["99999", "00101"]   # permitted Calling Party GT prefixes

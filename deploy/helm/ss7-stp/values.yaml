@@ -1,0 +1,83 @@
+# Default values for ss7-stp. All addresses, point codes and prefixes below are
+# documentation values (RFC 5737); replace them for a real deployment.
+
+image:
+  repository: ghcr.io/swift-mobile-solutions-dev/ss7-stp
+  tag: ""            # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Each replica is a separate STP node; peers are identified by source address,
+# so scale only when the peers are configured for it.
+replicaCount: 1
+
+podAnnotations: {}
+podLabels: {}
+resources:
+  requests: {cpu: 100m, memory: 64Mi}
+  limits: {memory: 256Mi}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+# Container hardening: non-root, read-only root FS, no capabilities.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+
+service:
+  type: ClusterIP
+  m3uaPort: 2905     # M3UA over SCTP (requires a CNI that supports SCTP)
+  httpPort: 9090     # /healthz /readyz /metrics
+  annotations: {}
+
+probes:
+  liveness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+  readiness:
+    initialDelaySeconds: 2
+    periodSeconds: 5
+
+# Prometheus Operator ServiceMonitor scraping /metrics.
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+# Rendered verbatim into the ss7-stp configuration file (see
+# configs/example.yaml for every option). Allowlists are fail-closed: with the
+# empty defaults below no peer is accepted until you configure them.
+config:
+  stp:
+    point_code: 1000
+    network_indicator: 2
+    listen: "0.0.0.0:2905"
+    http_listen: "0.0.0.0:9090"
+    heartbeat_interval: 30s
+    heartbeat_timeout: 60s
+    routing_contexts: [1]
+  peers: []
+  routes:
+    imsi: []
+    gt: []
+    apn: []
+  allowlist:
+    cidrs: []
+    point_codes: []

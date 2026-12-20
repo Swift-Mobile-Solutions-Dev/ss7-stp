@@ -1,0 +1,9 @@
+.git
+.github
+deploy
+packaging
+test
+*.md
+*.test
+/bin
+/ss7-stp

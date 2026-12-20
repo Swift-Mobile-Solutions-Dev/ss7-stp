@@ -2,6 +2,7 @@ package stp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -45,12 +46,18 @@ type Server struct {
 
 	active atomic.Int64 // accepted connections currently being served
 
+	hot      atomic.Bool   // routing tables follow config snapshots (EnableRouting)
+	routeVer atomic.Uint64 // snapshot version the routing tables were built from
+	routeMu  sync.Mutex    // serializes table rebuilds
+
 	compiled atomic.Pointer[compiledAL] // allowlists for the latest snapshot
 
 	mu   sync.Mutex
 	ass  map[string]*AS
 	live map[string]map[*ASP]ASPState // live associations per peer name
 }
+
+var errNoConfig = errors.New("stp: no configuration loaded")
 
 // NewServer builds a Server.
 func NewServer(store *config.Store[*Config], log *slog.Logger) *Server {

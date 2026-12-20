@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ss7-stp.fullname" . }}
+  labels:
+    {{- include "ss7-stp.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "ss7-stp.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: m3ua
+      port: {{ .Values.service.m3uaPort }}
+      targetPort: m3ua
+      protocol: SCTP
+    - name: http
+      port: {{ .Values.service.httpPort }}
+      targetPort: http
+      protocol: TCP

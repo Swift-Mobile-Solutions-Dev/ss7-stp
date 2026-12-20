@@ -25,6 +25,7 @@ type SCCPStats struct {
 // asked for return-on-error. Malformed or unroutable traffic is counted and
 // dropped; nothing here panics on bad input.
 func (s *Server) routeSCCP(from *ASP, d *m3ua.ProtocolData) {
+	s.syncRouting()
 	if d.SI != siSCCP {
 		s.Stats.Dropped.Add(1)
 		return
