@@ -1,0 +1,101 @@
+package stp
+
+import (
+	"errors"
+	"sync/atomic"
+
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/gtt"
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/m3ua"
+	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/sccp"
+)
+
+// siSCCP is the MTP3 service indicator for SCCP.
+const siSCCP = 3
+
+// SCCPStats counts SCCP routing outcomes.
+type SCCPStats struct {
+	Routed, Malformed, Unroutable, Returned atomic.Uint64
+}
+
+// routeSCCP handles one inbound DATA payload: decode, GTT, forward. On a
+// routing failure it returns a UDTS/XUDTS to the originator when the sender
+// asked for return-on-error. Malformed or unroutable traffic is counted and
+// dropped; nothing here panics on bad input.
+func (s *Server) routeSCCP(from *ASP, d *m3ua.ProtocolData) {
+	if d.SI != siSCCP {
+		s.Stats.Dropped.Add(1)
+		return
+	}
+	m, err := sccp.Decode(d.Data)
+	if err != nil {
+		s.SCCP.Malformed.Add(1)
+		return
+	}
+	res, err := s.GTT.Route(m, s.Dest)
+	if err != nil {
+		s.SCCP.Unroutable.Add(1)
+		var re *gtt.RouteError
+		if errors.As(err, &re) {
+			s.returnToSender(from, d, m, re.Cause)
+		}
+		return
+	}
+	if res.Local {
+		s.Stats.Dropped.Add(1) // no local SCCP users yet
+		return
+	}
+	if err := s.forward(res.DPC, d, res.Msg); err != nil {
+		s.SCCP.Unroutable.Add(1)
+		s.returnToSender(from, d, m, sccp.CauseMTPFailure)
+		return
+	}
+	s.SCCP.Routed.Add(1)
+}
+
+func (s *Server) returnToSender(from *ASP, d *m3ua.ProtocolData, m *sccp.Message, cause sccp.ReturnCause) {
+	r := sccp.NewReturn(m, cause)
+	if r == nil || from == nil {
+		return
+	}
+	b, err := r.Marshal()
+	if err != nil {
+		return
+	}
+	snap := s.Store.Load()
+	if snap == nil {
+		return
+	}
+	back := &m3ua.ProtocolData{
+		OPC: snap.Value.STP.PointCode, DPC: d.OPC,
+		SI: siSCCP, NI: d.NI, MP: d.MP, SLS: d.SLS, Data: b,
+	}
+	if from.SendData(back) == nil {
+		s.SCCP.Returned.Add(1)
+	}
+}
+
+var errNoActiveASP = errors.New("stp: no active ASP for destination")
+
+// forward sends the translated message toward dpc through an active ASP of
+// the peer configured for that point code.
+func (s *Server) forward(dpc uint32, d *m3ua.ProtocolData, m *sccp.Message) error {
+	snap := s.Store.Load()
+	if snap == nil {
+		return errNoActiveASP
+	}
+	name, ok := snap.Value.STP.DestinationPeers[dpc]
+	if !ok {
+		return errNoActiveASP
+	}
+	b, err := m.Marshal()
+	if err != nil {
+		return err
+	}
+	out := &m3ua.ProtocolData{OPC: d.OPC, DPC: dpc, SI: siSCCP, NI: d.NI, MP: d.MP, SLS: d.SLS, Data: b}
+	active := s.as(name).ActiveASPs()
+	if len(active) == 0 {
+		return errNoActiveASP
+	}
+	// Spread over members by SLS so a stream keeps one path.
+	return active[int(d.SLS)%len(active)].SendData(out)
+}

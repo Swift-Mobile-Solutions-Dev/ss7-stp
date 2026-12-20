@@ -30,6 +30,10 @@ type Section struct {
 	HeartbeatTimeout  time.Duration `yaml:"heartbeat_timeout"`
 	RoutingContexts   []uint32      `yaml:"routing_contexts"`
 
+	// DestinationPeers maps a destination point code to the configured peer
+	// that carries traffic toward it (used when forwarding translated SCCP).
+	DestinationPeers map[uint32]string `yaml:"destination_peers"`
+
 	// ASPUPTimeout closes associations that stay ASP-Down this long (default 30s).
 	ASPUPTimeout time.Duration `yaml:"aspup_timeout"`
 	// MaxAssociations caps concurrent associations in total (default 256).
