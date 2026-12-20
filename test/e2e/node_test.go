@@ -19,9 +19,11 @@ type node struct {
 	gt   string // the node's own E.164 Global Title
 	conn m3ua.Conn
 
-	data  chan *m3ua.ProtocolData // inbound DATA
-	ctl   chan *m3ua.Message      // everything else (ACKs, ERR, BEATAck)
-	beats atomic.Int32            // BEATs received from the STP (answered)
+	data   chan *m3ua.ProtocolData // inbound DATA
+	ctl    chan *m3ua.Message      // everything else (ACKs, ERR, BEATAck)
+	ntfy   chan *m3ua.Message      // NTFY notifications
+	ssnmIn chan *m3ua.Message      // SSNM (DUNA/DAVA/...) propagated by the STP
+	beats  atomic.Int32            // BEATs received from the STP (answered)
 }
 
 // attach opens an association from ip, brings the ASP up and active and
@@ -43,7 +45,8 @@ func (s *stack) attach(name, ip string, pc uint32, gt string) *node {
 func (s *stack) connect(name, ip string, pc uint32, gt string) *node {
 	s.t.Helper()
 	n := &node{t: s.t, name: name, pc: pc, gt: gt, conn: s.ln.dial(ip),
-		data: make(chan *m3ua.ProtocolData, 32), ctl: make(chan *m3ua.Message, 32)}
+		data: make(chan *m3ua.ProtocolData, 32), ctl: make(chan *m3ua.Message, 32),
+		ntfy: make(chan *m3ua.Message, 32), ssnmIn: make(chan *m3ua.Message, 32)}
 	go n.readLoop()
 	s.t.Cleanup(func() { _ = n.conn.Close() })
 	return n
@@ -63,6 +66,16 @@ func (n *node) readLoop() {
 		case m.Class == m3ua.ClassASPSM && m.Type == m3ua.TypeBEAT:
 			n.beats.Add(1)
 			_ = m3ua.Send(n.conn, &m3ua.Message{Class: m3ua.ClassASPSM, Type: m3ua.TypeBEATAck, Params: m.Params})
+		case m.Class == m3ua.ClassMGMT && m.Type == m3ua.TypeNTFY:
+			select { // AS state notifications are asserted via ntfy only
+			case n.ntfy <- m:
+			default:
+			}
+		case m.Class == m3ua.ClassSSNM:
+			select {
+			case n.ssnmIn <- m:
+			default:
+			}
 		default:
 			n.ctl <- m
 		}

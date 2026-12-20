@@ -55,6 +55,8 @@ func (s *Server) carrierMetrics(w io.Writer) {
 		fmt.Fprintf(w, "ss7stp_asp_state{peer=%q,asp=\"%d\",state=%q} %d\n", r.peer, r.id, r.st.String(), int(r.st))
 	}
 
+	s.sigtranMetrics(w, c)
+
 	sec := s.Sec
 	if sec == nil {
 		return

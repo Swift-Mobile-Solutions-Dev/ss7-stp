@@ -163,6 +163,7 @@ type Stats struct {
 	Malformed  atomic.Uint64 // TCAP/MAP decode failures (left to GTT)
 	Untracked  atomic.Uint64 // Begin routed but not tracked (OTID collision)
 	Unroutable atomic.Uint64 // rule matched but destination unusable
+	Drained    atomic.Uint64 // new dialogues refused while draining
 }
 
 // Router applies MAP rules and tracks transactions. The rule table is
@@ -171,7 +172,16 @@ type Router struct {
 	Tracker *Tracker
 	Stats   Stats
 	tbl     atomic.Pointer[Table]
+
+	draining atomic.Bool
 }
+
+// SetDraining makes the router refuse new TCAP Begin dialogues (graceful
+// shutdown); follow-up messages of tracked dialogues keep flowing.
+func (r *Router) SetDraining(v bool) { r.draining.Store(v) }
+
+// InFlight returns the number of live tracked dialogues.
+func (r *Router) InFlight() int { return r.Tracker.Len() }
 
 // New returns a Router with tracker (NewTracker defaults if nil) and table.
 func New(t *Table, tr *Tracker) *Router {
@@ -210,6 +220,10 @@ func (r *Router) Route(m *sccp.Message, from uint32, av gtt.Availability) (*Deci
 		return nil, nil
 	}
 	if t.Type == tcap.Begin {
+		if r.draining.Load() {
+			r.Stats.Drained.Add(1)
+			return nil, &gtt.RouteError{Cause: sccp.CauseNetworkCongestion, Reason: "maprouter: draining, new dialogues refused"}
+		}
 		return r.routeBegin(m, t, from, av)
 	}
 	e, ok := r.Tracker.Update(from, t)

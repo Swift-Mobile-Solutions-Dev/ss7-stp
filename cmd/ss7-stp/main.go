@@ -8,12 +8,12 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/config"
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/config/yamlprovider"
 
-	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/m3ua"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/security"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/stp"
 )
@@ -43,7 +43,11 @@ func run() int {
 		return 0
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// sigCtx ends on SIGINT/SIGTERM and starts a graceful drain; ctx (which
+	// outlives it) is cancelled only once the drain has finished.
+	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 
 	store := config.NewStore[*stp.Config]()
@@ -70,14 +74,30 @@ func run() int {
 			}
 		}()
 	}
-	ln, err := m3ua.ListenSCTP(cfg.STP.Listen)
+	ln, err := listen(&cfg.STP)
 	if err != nil {
 		log.Error("sctp listen failed", "err", err)
 		return 1
 	}
 	defer ln.Close()
-	log.Info("ss7-stp started", "listen", cfg.STP.Listen)
-	if err := srv.Serve(ctx, ln); err != nil {
+
+	var outbound sync.WaitGroup
+	startOutbound(ctx, srv, cfg, &outbound)
+	go func() {
+		select {
+		case <-sigCtx.Done():
+			srv.Drain(ctx, cfg.STP.DrainTimeoutValue())
+			stop()
+		case <-ctx.Done():
+		}
+	}()
+
+	hosts, port := cfg.STP.ListenHosts()
+	log.Info("ss7-stp started", "listen", hosts, "port", port, "outbound", len(cfg.STP.Outbound))
+	err = srv.Serve(ctx, ln)
+	stop()
+	outbound.Wait()
+	if err != nil {
 		log.Error("serve failed", "err", err)
 		return 1
 	}

@@ -46,6 +46,14 @@ type Server struct {
 
 	active atomic.Int64 // accepted connections currently being served
 
+	draining atomic.Bool // graceful shutdown in progress (see Drain)
+	lnMu     sync.Mutex
+	ln       m3ua.Listener
+	// SSNM counts SSNM generated for other ASPs; Congestion counts routing
+	// toward congested destinations.
+	SSNM     SSNMStats
+	downByAS map[uint32]bool // DPCs marked unavailable because their AS was lost
+
 	hot      atomic.Bool   // routing tables follow config snapshots (EnableRouting)
 	routeVer atomic.Uint64 // snapshot version the routing tables were built from
 	routeMu  sync.Mutex    // serializes table rebuilds
@@ -64,7 +72,7 @@ func NewServer(store *config.Store[*Config], log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{Store: store, Registry: peer.NewRegistry(), Dest: NewDestTable(), Stats: &Stats{}, Log: log, ass: map[string]*AS{}, live: map[string]map[*ASP]ASPState{}}
+	return &Server{Store: store, Registry: peer.NewRegistry(), Dest: NewDestTable(), Stats: &Stats{}, Log: log, ass: map[string]*AS{}, live: map[string]map[*ASP]ASPState{}, downByAS: map[uint32]bool{}}
 }
 
 func (s *Server) as(name string) *AS {
@@ -72,7 +80,13 @@ func (s *Server) as(name string) *AS {
 	defer s.mu.Unlock()
 	a, ok := s.ass[name]
 	if !ok {
-		a = NewAS(name, nil)
+		a = NewAS(name, func(st ASState) { s.notifyAS(name, st) })
+		a.SetTransitionHook(func(old, next ASState) { s.onASTransition(name, old, next) })
+		if snap := s.Store.Load(); snap != nil {
+			s.configureAS(a, name, snap.Value)
+		} else {
+			a.SetRecovery(DefaultRecoveryTimer, DefaultPendingQueueLen)
+		}
 		s.ass[name] = a
 	}
 	return a
@@ -82,15 +96,22 @@ func (s *Server) as(name string) *AS {
 func (s *Server) Serve(ctx context.Context, ln m3ua.Listener) error {
 	s.ready.Store(true)
 	defer s.ready.Store(false)
+	s.lnMu.Lock()
+	s.ln = ln
+	s.lnMu.Unlock()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
 		c, err := ln.Accept(ctx)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || s.draining.Load() {
 				return nil
 			}
 			return err
+		}
+		if s.draining.Load() { // no new associations while draining
+			_ = c.Close()
+			continue
 		}
 		// Bound goroutines/associations before spawning anything.
 		max := int64(DefaultMaxAssociations)
@@ -237,14 +258,24 @@ func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
 		}
 		name = n
 	}
+	s.runASP(ctx, c, name, cfg, RoleSG)
+}
+
+// runASP drives one association of peer name in the given role until it ends.
+// The caller closes c.
+func (s *Server) runASP(ctx context.Context, c m3ua.Conn, name string, cfg *Config, role Role) {
 	perPeer := cfg.STP.MaxAssociationsPerPeer
 	if perPeer == 0 {
 		perPeer = DefaultMaxAssociationsPerPeer
 	}
+	mode := cfg.STP.TrafficModeFor(name)
 	asp := NewASP(c, ASPConfig{
 		Name: name, Heartbeat: cfg.STP.HeartbeatInterval, BeatTimeout: cfg.STP.HeartbeatTimeout,
 		Registry: s.Registry, Logger: s.Log, Dest: s.Dest, Stats: s.Stats,
 		AllowedRCs: cfg.STP.RoutingContexts, OnData: s.onData,
+		Role: role, AutoActivate: role == RoleASP,
+		TrafficMode: mode, ForceTrafficMode: mode != 0 && role == RoleSG,
+		OnSSNM:  s.onSSNM,
 		AllowPC: s.allowPC, ASPUPTimeout: cfg.STP.ASPUPTimeout,
 		OnState: func(a *ASP, st ASPState) {
 			s.mu.Lock()
@@ -267,8 +298,12 @@ func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
 	s.live[name][asp] = ASPDown
 	s.mu.Unlock()
 
+	s.configureAS(s.as(name), name, cfg)
 	s.as(name).Track(asp)
-	s.Log.Info("association established", "peer", name)
+	s.Log.Info("association established", "peer", name, "role", role)
+	if role == RoleASP {
+		go func() { _ = asp.Up() }()
+	}
 	err := asp.Run(ctx)
 
 	s.mu.Lock()
@@ -298,7 +333,9 @@ func (s *Server) onData(from *ASP, d *m3ua.ProtocolData) {
 }
 
 // Ready reports whether the listener is serving and a config is loaded.
-func (s *Server) Ready() bool { return s.ready.Load() && s.Store.Load() != nil }
+func (s *Server) Ready() bool {
+	return s.ready.Load() && !s.draining.Load() && s.Store.Load() != nil
+}
 
 // HTTPHandler serves /healthz, /readyz and /metrics.
 func (s *Server) HTTPHandler() http.Handler {

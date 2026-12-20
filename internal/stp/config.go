@@ -26,9 +26,13 @@ type Config struct {
 
 // Section holds STP-specific settings.
 type Section struct {
-	PointCode         uint32        `yaml:"point_code"`
-	NetworkIndicator  uint8         `yaml:"network_indicator"`
-	Listen            string        `yaml:"listen"`      // SCTP listen address (host:port)
+	PointCode        uint32 `yaml:"point_code"`
+	NetworkIndicator uint8  `yaml:"network_indicator"`
+	Listen           string `yaml:"listen"` // SCTP listen address (host:port)
+	// ListenAddresses adds further local IPs to bind (SCTP multi-homing,
+	// sctp_bindx) on ListenPort (or the port of Listen when zero).
+	ListenAddresses   []string      `yaml:"listen_addresses"`
+	ListenPort        int           `yaml:"listen_port"`
 	HTTPListen        string        `yaml:"http_listen"` // health/metrics address
 	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"`
 	HeartbeatTimeout  time.Duration `yaml:"heartbeat_timeout"`
@@ -37,6 +41,22 @@ type Section struct {
 	// DestinationPeers maps a destination point code to the configured peer
 	// that carries traffic toward it (used when forwarding translated SCCP).
 	DestinationPeers map[uint32]string `yaml:"destination_peers"`
+
+	// PeerAddresses lists additional (secondary) IPs of multi-homed peers,
+	// keyed by peer name. Every address of a peer matches that peer.
+	PeerAddresses map[string][]string `yaml:"peer_addresses"`
+	// TrafficModes fixes the RFC 4666 traffic mode of a peer's AS
+	// (override | loadshare | broadcast). Unlisted peers follow the mode
+	// requested in ASPAC (default loadshare).
+	TrafficModes map[string]string `yaml:"traffic_modes"`
+	// RecoveryTimer is the AS-Pending timer T(r) (default 2s); a negative
+	// value disables AS-Pending. PendingQueueSize bounds the queue (default 1024).
+	RecoveryTimer    time.Duration `yaml:"recovery_timer"`
+	PendingQueueSize int           `yaml:"pending_queue_size"`
+	// Outbound lists peers this node dials in the ASP role.
+	Outbound []OutboundPeer `yaml:"outbound"`
+	// DrainTimeout bounds graceful shutdown on SIGTERM (default 10s).
+	DrainTimeout time.Duration `yaml:"drain_timeout"`
 
 	// MAP configures application-aware MAP routing (optional).
 	MAP MAPSection `yaml:"map"`
@@ -87,8 +107,8 @@ func (c *Config) Validate() error {
 	if s.NetworkIndicator > 3 {
 		return errors.New("stp.network_indicator must be 0..3")
 	}
-	if _, _, err := net.SplitHostPort(s.Listen); err != nil {
-		return fmt.Errorf("stp.listen: %w", err)
+	if err := s.validateListen(); err != nil {
+		return err
 	}
 	if s.HTTPListen != "" {
 		if _, _, err := net.SplitHostPort(s.HTTPListen); err != nil {
@@ -107,6 +127,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("stp.destination_peers: dpc %d refers to unknown peer %q", dpc, name)
 		}
 	}
+	if err := c.validateMultiHoming(); err != nil {
+		return err
+	}
 	if err := c.Security.Validate(); err != nil {
 		return err
 	}
@@ -122,20 +145,34 @@ func (c *Config) Validate() error {
 	if s.ASPUPTimeout < 0 || s.MaxAssociations < 0 || s.MaxAssociationsPerPeer < 0 {
 		return errors.New("stp aspup_timeout and association limits must not be negative")
 	}
+	if s.DrainTimeout < 0 || s.PendingQueueSize < 0 {
+		return errors.New("stp drain_timeout and pending_queue_size must not be negative")
+	}
 	return nil
 }
 
-// PeerForAddr returns the configured peer whose address host equals ip.
+// PeerForAddr returns the configured peer owning ip: the host of the peer's
+// address or any of its stp.peer_addresses (multi-homed secondaries).
 func (c *Config) PeerForAddr(ip netip.Addr) (string, bool) {
 	ip = ip.Unmap()
 	for _, p := range c.Peers {
-		host := p.Address
-		if h, _, err := net.SplitHostPort(p.Address); err == nil {
-			host = h
-		}
-		if a, err := netip.ParseAddr(host); err == nil && a.Unmap() == ip {
+		if hostIs(p.Address, ip) {
 			return p.Name, true
+		}
+		for _, h := range c.STP.PeerAddresses[p.Name] {
+			if hostIs(h, ip) {
+				return p.Name, true
+			}
 		}
 	}
 	return "", false
+}
+
+func hostIs(addr string, ip netip.Addr) bool {
+	host := addr
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		host = h
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.Unmap() == ip
 }

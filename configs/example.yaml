@@ -8,6 +8,22 @@ stp:
   heartbeat_interval: 30s
   heartbeat_timeout: 60s
   routing_contexts: [1]
+
+  # --- Optional carrier-grade SIGTRAN settings (all backward compatible) ---
+  # listen_addresses: ["198.51.100.1"]   # extra local IPs, SCTP multi-homing (bindx)
+  # listen_port: 2905                    # defaults to the port of `listen`
+  # peer_addresses:                      # secondary IPs of multi-homed peers
+  #   asp-a: ["198.51.100.11"]
+  # traffic_modes:                       # override | loadshare | broadcast (default: per ASPAC)
+  #   asp-b: override
+  recovery_timer: 2s        # AS-Pending timer T(r); negative disables AS-Pending
+  pending_queue_size: 1024  # bounded AS-Pending queue
+  drain_timeout: 10s        # graceful SIGTERM drain bound
+  # outbound:                            # dial peers in the ASP role (connectx) with backoff
+  #   - peer: asp-b
+  #     local_addresses: ["192.0.2.10"]
+  #     reconnect_min: 1s
+  #     reconnect_max: 30s
   destination_peers:        # DPC -> peer carrying traffic toward it
     2002: asp-b
   map:                      # application-aware TCAP/MAP routing (optional)

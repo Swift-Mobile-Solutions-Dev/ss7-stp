@@ -101,27 +101,5 @@ func (SCTPDialer) Dial(ctx context.Context, addr string) (Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	type res struct {
-		c   *sctp.SCTPConn
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		c, err := sctp.DialSCTP("sctp", nil, a)
-		ch <- res{c, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return nil, r.err
-		}
-		return newSCTPConn(r.c), nil
-	case <-ctx.Done():
-		go func() {
-			if r := <-ch; r.c != nil {
-				_ = r.c.Close()
-			}
-		}()
-		return nil, ctx.Err()
-	}
+	return dialSCTP(ctx, nil, a)
 }

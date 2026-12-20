@@ -2,6 +2,7 @@ package gtt
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/sccp"
 )
@@ -69,7 +70,7 @@ func (e *Engine) Route(m *sccp.Message, av Availability) (*Result, error) {
 		}
 		return nil, fail(sccp.CauseNoTranslationNature, "no translation for TT=%d NP=%d NAI=%d", called.TT, called.NP, called.NAI)
 	}
-	d, ok := c.pick(av)
+	d, ok := c.pick(av, &e.Stats)
 	if !ok {
 		return nil, fail(sccp.CauseMTPFailure, "rule %q: no available destination", c.Name)
 	}
@@ -101,20 +102,50 @@ func (r Rewrite) apply(d string) (string, error) {
 	return out, nil
 }
 
+// Congestion is optionally implemented by an Availability (stp.DestTable) to
+// report SCCP/MTP3 congestion (SCON) of a destination.
+type Congestion interface {
+	Congested(pc uint32) bool
+}
+
+// Stats counts congestion-aware routing decisions.
+type Stats struct {
+	// AvoidedCongested counts picks where a congested destination was
+	// skipped in favour of an uncongested one in the same priority group.
+	AvoidedCongested atomic.Uint64
+	// CongestedFallback counts picks that had to use a congested destination
+	// because no uncongested one was available in the group.
+	CongestedFallback atomic.Uint64
+}
+
 // pick selects a destination: the lowest-priority group that has an available
-// member wins (failover); members are chosen by weighted round-robin.
-func (c *compiled) pick(av Availability) (Destination, bool) {
+// member wins (failover); within the group uncongested members are preferred
+// and congested ones are used only when none else is available; members are
+// chosen by weighted round-robin.
+func (c *compiled) pick(av Availability, st *Stats) (Destination, bool) {
+	cg, _ := av.(Congestion)
 	for _, g := range c.groups {
-		var live []Destination
-		total := 0
+		var live, clear []Destination
 		for _, d := range g {
 			if av == nil || av.Available(d.DPC) {
 				live = append(live, d)
-				total += d.Weight
+				if cg == nil || !cg.Congested(d.DPC) {
+					clear = append(clear, d)
+				}
 			}
 		}
 		if len(live) == 0 {
 			continue
+		}
+		if len(clear) > 0 && len(clear) < len(live) {
+			st.AvoidedCongested.Add(1)
+			live = clear
+		} else if len(clear) == 0 {
+			st.CongestedFallback.Add(1)
+		}
+		total := 0
+		for _, d := range live {
+			total += d.Weight
 		}
 		n := int(c.counter.Add(1)-1) % total
 		for _, d := range live {
