@@ -34,6 +34,8 @@ type Server struct {
 
 	active atomic.Int64 // accepted connections currently being served
 
+	compiled atomic.Pointer[compiledAL] // allowlists for the latest snapshot
+
 	mu   sync.Mutex
 	ass  map[string]*AS
 	live map[string]map[*ASP]ASPState // live associations per peer name
@@ -137,13 +139,49 @@ func (s *Server) peerState(name string) {
 	s.Registry.SetState(name, st)
 }
 
-func (s *Server) allowPC(pc uint32) bool {
-	snap := s.Store.Load()
+// compiledAL holds allowlists compiled once per config snapshot version. A nil
+// list means compilation failed and must be treated as deny-all.
+type compiledAL struct {
+	version uint64
+	cidrs   *allowlist.List
+	pcs     *allowlist.List
+}
+
+// allowlists returns the compiled allowlists for the current snapshot,
+// rebuilding them only when the snapshot version changes. It returns nil when
+// no snapshot is loaded (fail closed).
+func (s *Server) allowlists(snap *config.Snapshot[*Config]) *compiledAL {
 	if snap == nil {
-		return false
+		return nil
 	}
-	al, err := allowlist.New(allowlist.Spec{PointCodes: snap.Value.Allowlist.PointCodes})
-	return err == nil && al.AllowPointCode(pc)
+	if c := s.compiled.Load(); c != nil && c.version == snap.Version {
+		return c
+	}
+	c := &compiledAL{version: snap.Version}
+	if l, err := allowlist.New(allowlist.Spec{CIDRs: snap.Value.Allowlist.CIDRs}); err == nil {
+		c.cidrs = l
+	}
+	if l, err := allowlist.New(allowlist.Spec{PointCodes: snap.Value.Allowlist.PointCodes}); err == nil {
+		c.pcs = l
+	}
+	// Only publish if not older than what is cached.
+	for {
+		old := s.compiled.Load()
+		if old != nil && old.version >= c.version {
+			if old.version == c.version {
+				return old
+			}
+			return c
+		}
+		if s.compiled.CompareAndSwap(old, c) {
+			return c
+		}
+	}
+}
+
+func (s *Server) allowPC(pc uint32) bool {
+	c := s.allowlists(s.Store.Load())
+	return c != nil && c.pcs != nil && c.pcs.AllowPointCode(pc)
 }
 
 func (s *Server) reject(remote any, why string) {
@@ -164,11 +202,12 @@ func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
 		s.Rejected.Add(1)
 		return
 	}
-	al, err := allowlist.New(allowlist.Spec{CIDRs: cfg.Allowlist.CIDRs})
-	if err != nil {
+	cal := s.allowlists(snap)
+	if cal == nil || cal.cidrs == nil {
 		s.reject(ips, "allowlist")
 		return
 	}
+	al := cal.cidrs
 	// Every remote address of a (possibly multi-homed) association must be
 	// allowlisted and belong to the same configured peer.
 	var name string
@@ -212,7 +251,7 @@ func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
 
 	s.as(name).Track(asp)
 	s.Log.Info("association established", "peer", name)
-	err = asp.Run(ctx)
+	err := asp.Run(ctx)
 
 	s.mu.Lock()
 	delete(s.live[name], asp)
@@ -231,13 +270,7 @@ func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
 // onData screens inbound DATA against the point-code allowlist. Forwarding
 // (SCCP/TCAP/MAP routing) is implemented by later milestones.
 func (s *Server) onData(_ *ASP, d *m3ua.ProtocolData) {
-	snap := s.Store.Load()
-	if snap == nil {
-		s.Stats.Dropped.Add(1)
-		return
-	}
-	al, err := allowlist.New(allowlist.Spec{PointCodes: snap.Value.Allowlist.PointCodes})
-	if err != nil || !al.AllowPointCode(d.OPC) {
+	if !s.allowPC(d.OPC) {
 		s.Stats.Dropped.Add(1)
 	}
 }

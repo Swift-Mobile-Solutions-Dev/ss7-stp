@@ -111,8 +111,7 @@ const (
 	ErrUnsupportedTraffic   uint32 = 0x05
 	ErrUnexpectedMessage    uint32 = 0x06
 	ErrProtocolError        uint32 = 0x07
-	ErrInvalidRoutingCtx    uint32 = 0x09
-	ErrInvalidStreamID      uint32 = 0x0a
+	ErrInvalidStreamID      uint32 = 0x09
 	ErrRefusedMgmtBlocking  uint32 = 0x0d
 	ErrASPIdentRequired     uint32 = 0x0e
 	ErrInvalidASPIdentifier uint32 = 0x0f
@@ -122,8 +121,8 @@ const (
 	ErrDestinationStatusUnk uint32 = 0x14
 	ErrInvalidNetworkApp    uint32 = 0x15
 	ErrMissingParameter     uint32 = 0x16
-	ErrInvalidRoutingKey    uint32 = 0x17
-	ErrNoConfiguredAS       uint32 = 0x18
+	ErrInvalidRoutingCtx    uint32 = 0x19
+	ErrNoConfiguredAS       uint32 = 0x1a
 )
 
 // Notify status types/infos.

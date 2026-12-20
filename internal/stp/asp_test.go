@@ -2,6 +2,7 @@ package stp
 
 import (
 	"context"
+	"encoding/binary"
 	"testing"
 	"time"
 
@@ -243,6 +244,8 @@ func TestDataRoutingContextEnforced(t *testing.T) {
 		_ = m3ua.Send(c2, m3ua.NewData(&m3ua.ProtocolData{OPC: 1, DPC: 2}, rc))
 		if m, err := m3ua.Recv(c2); err != nil || m.Type != m3ua.TypeERR {
 			t.Fatalf("got %v %v", m, err)
+		} else if v, ok := m.Find(m3ua.TagErrorCode); !ok || len(v) != 4 || binary.BigEndian.Uint32(v) != 0x19 {
+			t.Fatalf("bad-RC ERR code = %x, want 0x19 (Invalid Routing Context)", v)
 		}
 	}
 	if sg.cfg.Stats.Dropped.Load() != 2 {
