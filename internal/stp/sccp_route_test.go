@@ -61,6 +61,37 @@ func recv(t *testing.T, ch chan *m3ua.ProtocolData) *m3ua.ProtocolData {
 	}
 }
 
+func TestForwardSLSStableAndNoHairpin(t *testing.T) {
+	s := newTestServer(t)
+	sg1, rx1 := activePair(t)
+	sg2, rx2 := activePair(t)
+	as := s.as("asp-b")
+	as.Update(sg1, ASPActive)
+	as.Update(sg2, ASPActive)
+	act := as.ActiveASPs()
+	if len(act) != 2 || act[0] != sg1 || act[1] != sg2 {
+		t.Fatalf("unstable order: %v", act)
+	}
+	m := &sccp.Message{Type: sccp.TypeUDT,
+		Called:  sccp.Address{RouteOnSSN: true, HasSSN: true, SSN: 6},
+		Calling: sccp.Address{RouteOnSSN: true, HasSSN: true, SSN: 8}, Data: []byte{1}}
+	rx := map[uint8]chan *m3ua.ProtocolData{0: rx1, 1: rx2}
+	for sls := uint8(0); sls < 2; sls++ {
+		for i := 0; i < 3; i++ {
+			d := &m3ua.ProtocolData{OPC: 2001, SI: 3, NI: 2, SLS: sls}
+			if err := s.forward(nil, 2002, d, m); err != nil {
+				t.Fatal(err)
+			}
+			recv(t, rx[sls]) // same ASP every time
+		}
+	}
+	// Hairpin refused: SLS 0 selects sg1, which is also the sender.
+	d := &m3ua.ProtocolData{OPC: 2001, SI: 3, NI: 2, SLS: 0}
+	if err := s.forward(sg1, 2002, d, m); err != errLoop {
+		t.Fatalf("hairpin err = %v", err)
+	}
+}
+
 func TestServerRoutesSCCPAndReturnsOnError(t *testing.T) {
 	s := newTestServer(t)
 	tb, err := gtt.Build([]gtt.Rule{{Name: "gb", NP: sccp.NPE164, NAI: gtt.AnyNAI, Prefix: "44",

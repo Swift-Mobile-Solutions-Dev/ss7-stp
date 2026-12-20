@@ -85,6 +85,18 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("stp.http_listen: %w", err)
 		}
 	}
+	known := make(map[string]struct{}, len(c.Peers))
+	for _, p := range c.Peers {
+		known[p.Name] = struct{}{}
+	}
+	for dpc, name := range s.DestinationPeers {
+		if dpc == 0 || dpc > 0x3fff {
+			return fmt.Errorf("stp.destination_peers: dpc %d must be in 1..16383", dpc)
+		}
+		if _, ok := known[name]; !ok {
+			return fmt.Errorf("stp.destination_peers: dpc %d refers to unknown peer %q", dpc, name)
+		}
+	}
 	if s.HeartbeatInterval < 0 || s.HeartbeatTimeout < 0 {
 		return errors.New("stp heartbeat durations must not be negative")
 	}

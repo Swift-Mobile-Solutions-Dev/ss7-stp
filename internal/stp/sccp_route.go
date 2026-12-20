@@ -44,7 +44,7 @@ func (s *Server) routeSCCP(from *ASP, d *m3ua.ProtocolData) {
 		s.Stats.Dropped.Add(1) // no local SCCP users yet
 		return
 	}
-	if err := s.forward(res.DPC, d, res.Msg); err != nil {
+	if err := s.forward(from, res.DPC, d, res.Msg); err != nil {
 		s.SCCP.Unroutable.Add(1)
 		s.returnToSender(from, d, m, sccp.CauseMTPFailure)
 		return
@@ -74,11 +74,14 @@ func (s *Server) returnToSender(from *ASP, d *m3ua.ProtocolData, m *sccp.Message
 	}
 }
 
-var errNoActiveASP = errors.New("stp: no active ASP for destination")
+var (
+	errNoActiveASP = errors.New("stp: no active ASP for destination")
+	errLoop        = errors.New("stp: destination is the originating ASP")
+)
 
 // forward sends the translated message toward dpc through an active ASP of
 // the peer configured for that point code.
-func (s *Server) forward(dpc uint32, d *m3ua.ProtocolData, m *sccp.Message) error {
+func (s *Server) forward(from *ASP, dpc uint32, d *m3ua.ProtocolData, m *sccp.Message) error {
 	snap := s.Store.Load()
 	if snap == nil {
 		return errNoActiveASP
@@ -96,6 +99,11 @@ func (s *Server) forward(dpc uint32, d *m3ua.ProtocolData, m *sccp.Message) erro
 	if len(active) == 0 {
 		return errNoActiveASP
 	}
-	// Spread over members by SLS so a stream keeps one path.
-	return active[int(d.SLS)%len(active)].SendData(out)
+	// ActiveASPs is ordered, so one SLS always selects the same member.
+	dst := active[int(d.SLS)%len(active)]
+	// UDT has no hop counter: never hairpin back to the sender.
+	if dst == from {
+		return errLoop
+	}
+	return dst.SendData(out)
 }
