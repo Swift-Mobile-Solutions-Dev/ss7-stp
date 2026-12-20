@@ -76,6 +76,7 @@ func (a *ASP) handleSSNM(m *m3ua.Message, st ASPState) {
 			continue
 		}
 		ok := true
+		changed := a.cfg.Dest.changes(m.Type, p.PC)
 		switch m.Type {
 		case m3ua.TypeDUNA:
 			ok = a.cfg.Dest.Set(p.PC, DestUnavailable)
@@ -96,6 +97,8 @@ func (a *ASP) handleSSNM(m *m3ua.Message, st ASPState) {
 		if !ok { // destination table full
 			a.cfg.Stats.Dropped.Add(1)
 			rejected = true
+		} else if changed && a.cfg.OnSSNM != nil {
+			a.cfg.OnSSNM(a, m.Type, p)
 		}
 	}
 	if rejected {

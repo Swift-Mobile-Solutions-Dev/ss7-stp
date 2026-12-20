@@ -99,7 +99,11 @@ func TestServerAcceptsKnownPeer(t *testing.T) {
 		t.Fatalf("got %v %v", m, err)
 	}
 	_ = m3ua.Send(b, m3ua.NewASPTM(m3ua.TypeASPAC, m3ua.RoutingContextParam(1)))
-	if m, err := m3ua.Recv(b); err != nil || m.Type != m3ua.TypeASPACAck {
+	m, err := m3ua.Recv(b)
+	if err == nil && m.Type == m3ua.TypeNTFY { // AS-Inactive follows ASPUP-ACK
+		m, err = m3ua.Recv(b)
+	}
+	if err != nil || m.Type != m3ua.TypeASPACAck {
 		t.Fatalf("got %v %v", m, err)
 	}
 	if !s.Registry.IsUp("asp-a") {
@@ -107,7 +111,11 @@ func TestServerAcceptsKnownPeer(t *testing.T) {
 	}
 	// Wrong routing context is refused.
 	_ = m3ua.Send(b, m3ua.NewASPTM(m3ua.TypeASPAC, m3ua.RoutingContextParam(42)))
-	if m, err := m3ua.Recv(b); err != nil || m.Type != m3ua.TypeERR {
+	m, err = m3ua.Recv(b)
+	if err == nil && m.Type == m3ua.TypeNTFY { // AS-Active follows ASPAC-ACK
+		m, err = m3ua.Recv(b)
+	}
+	if err != nil || m.Type != m3ua.TypeERR {
 		t.Fatalf("got %v %v", m, err)
 	}
 	// DATA from a point code outside the allowlist is dropped.

@@ -18,6 +18,9 @@ type SCCPStats struct {
 	// GTTHit and GTTMiss count plain GT translations that did / did not find
 	// a route (MAP-rule routing is counted separately by maprouter).
 	GTTHit, GTTMiss atomic.Uint64
+	// ToCongested counts messages forwarded toward a destination that is
+	// currently marked congested (SCON).
+	ToCongested atomic.Uint64
 }
 
 // routeSCCP handles one inbound DATA payload: decode, GTT, forward. On a
@@ -74,7 +77,11 @@ func (s *Server) routeSCCP(from *ASP, d *m3ua.ProtocolData) {
 		s.Stats.Dropped.Add(1) // no local SCCP users yet
 		return
 	}
-	if err := s.forward(from, res.DPC, d, res.Msg); err != nil {
+	onDrop := func() {
+		s.SCCP.Unroutable.Add(1)
+		s.returnToSender(from, d, m, sccp.CauseMTPFailure)
+	}
+	if err := s.forwardQ(from, res.DPC, d, res.Msg, onDrop); err != nil {
 		s.SCCP.Unroutable.Add(1)
 		s.returnToSender(from, d, m, sccp.CauseMTPFailure)
 		return
@@ -112,6 +119,12 @@ var (
 // forward sends the translated message toward dpc through an active ASP of
 // the peer configured for that point code.
 func (s *Server) forward(from *ASP, dpc uint32, d *m3ua.ProtocolData, m *sccp.Message) error {
+	return s.forwardQ(from, dpc, d, m, nil)
+}
+
+// forwardQ is forward with a callback run if the message is queued during
+// AS-Pending and later dropped (T(r) expiry).
+func (s *Server) forwardQ(from *ASP, dpc uint32, d *m3ua.ProtocolData, m *sccp.Message, onDrop func()) error {
 	snap := s.Store.Load()
 	if snap == nil {
 		return errNoActiveASP
@@ -125,15 +138,10 @@ func (s *Server) forward(from *ASP, dpc uint32, d *m3ua.ProtocolData, m *sccp.Me
 		return err
 	}
 	out := &m3ua.ProtocolData{OPC: d.OPC, DPC: dpc, SI: siSCCP, NI: d.NI, MP: d.MP, SLS: d.SLS, Data: b}
-	active := s.as(name).ActiveASPs()
-	if len(active) == 0 {
-		return errNoActiveASP
+	if s.Dest.Congested(dpc) {
+		s.SCCP.ToCongested.Add(1)
 	}
-	// ActiveASPs is ordered, so one SLS always selects the same member.
-	dst := active[int(d.SLS)%len(active)]
-	// UDT has no hop counter: never hairpin back to the sender.
-	if dst == from {
-		return errLoop
-	}
-	return dst.SendData(out)
+	// The AS applies its traffic mode (override/loadshare/broadcast), SLS
+	// selection with failover, hairpin protection and AS-Pending queueing.
+	return s.as(name).Send(out, from, onDrop)
 }

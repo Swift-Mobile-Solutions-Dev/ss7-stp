@@ -67,6 +67,11 @@ type ASPConfig struct {
 	// OnState, if set, receives every state change and replaces the direct
 	// per-peer Registry state updates (used to aggregate multiple associations).
 	OnState func(a *ASP, s ASPState)
+	// ForceTrafficMode rejects an ASPAC requesting a mode other than TrafficMode.
+	ForceTrafficMode bool
+	// OnSSNM, if set, is called for each accepted DUNA/DAVA/DUPU/SCON affected
+	// point code whose destination state changed.
+	OnSSNM func(a *ASP, t m3ua.Type, pc m3ua.AffectedPC)
 }
 
 // Role is the side of the M3UA association an endpoint plays.
@@ -104,6 +109,9 @@ type ASP struct {
 	conn  m3ua.Conn
 	log   *slog.Logger
 	state atomic.Int32
+	tm    atomic.Uint32 // traffic mode of the last ASPAC
+	// ordMu orders ASPSM/ASPTM replies before any NTFY they trigger.
+	ordMu sync.Mutex
 
 	mu       sync.Mutex
 	lastRecv time.Time
@@ -370,9 +378,13 @@ func (a *ASP) handle(m *m3ua.Message) {
 	st := a.State()
 	switch m.Class {
 	case m3ua.ClassASPSM:
+		a.ordMu.Lock() // NTFY for the state change follows the ACK
 		a.handleASPSM(m, st)
+		a.ordMu.Unlock()
 	case m3ua.ClassASPTM:
+		a.ordMu.Lock()
 		a.handleASPTM(m, st)
+		a.ordMu.Unlock()
 	case m3ua.ClassTransfer:
 		a.handleData(m, st)
 	case m3ua.ClassSSNM:
@@ -449,13 +461,18 @@ func (a *ASP) handleASPTM(m *m3ua.Message, st ASPState) {
 			_ = a.send(m3ua.NewERR(m3ua.ErrInvalidRoutingCtx))
 			return
 		}
-		a.set(ASPActive)
-		ack := []m3ua.Param(nil)
-		if tm, ok := m.U32(m3ua.TagTrafficMode); ok {
-			ack = append(ack, m3ua.TrafficModeParam(tm))
-		} else {
-			ack = append(ack, m3ua.TrafficModeParam(a.cfg.TrafficMode))
+		tm, ok := m.U32(m3ua.TagTrafficMode)
+		if !ok {
+			tm = a.cfg.TrafficMode
 		}
+		if tm < m3ua.TrafficOverride || tm > m3ua.TrafficBroadcast ||
+			(a.cfg.ForceTrafficMode && tm != a.cfg.TrafficMode) {
+			_ = a.send(m3ua.NewERR(m3ua.ErrUnsupportedTraffic))
+			return
+		}
+		a.tm.Store(tm)
+		a.set(ASPActive)
+		ack := []m3ua.Param{m3ua.TrafficModeParam(tm)}
 		if rc, ok := m.Find(m3ua.TagRoutingContext); ok {
 			ack = append(ack, m3ua.Param{Tag: m3ua.TagRoutingContext, Value: rc})
 		}

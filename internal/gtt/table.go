@@ -154,6 +154,8 @@ func (t *Table) lookup(a *sccp.Address) (c *compiled, bucket bool) {
 // Engine holds the active Table.
 type Engine struct {
 	tbl atomic.Pointer[Table]
+	// Stats counts congestion-aware routing decisions.
+	Stats Stats
 }
 
 // NewEngine returns an Engine with an empty table (everything unroutable).
