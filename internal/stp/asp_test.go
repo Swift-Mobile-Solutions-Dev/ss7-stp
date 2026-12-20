@@ -36,7 +36,8 @@ func newPair(t *testing.T, hb time.Duration) *pair {
 	p := &pair{reg: peer.NewRegistry(), got: make(chan *m3ua.ProtocolData, 4), dest: NewDestTable()}
 	p.sg = NewASP(c1, ASPConfig{Name: "asp-doc", Registry: p.reg, Heartbeat: hb,
 		OnData: func(_ *ASP, d *m3ua.ProtocolData) { p.got <- d }})
-	p.asp = NewASP(c2, ASPConfig{Name: "sg-doc", Dest: p.dest})
+	p.asp = NewASP(c2, ASPConfig{Name: "sg-doc", Dest: p.dest, Role: RoleASP,
+		AllowPC: func(pc uint32) bool { return pc == 2001 }})
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	go func() { _ = p.sg.Run(ctx) }()
@@ -129,6 +130,131 @@ func TestSSNMUpdatesDestinations(t *testing.T) {
 	waitDest(t, p.dest, pc, DestUnavailable)
 	_ = m3ua.Send(p.sg.conn, m3ua.NewSSNM(m3ua.TypeDUPU, nil, m3ua.AffectedPC{PC: pc}))
 	waitDest(t, p.dest, pc, DestUserUnavailable)
+
+	// A point code outside the allowlist is ignored and counted as a drop.
+	_ = m3ua.Send(p.sg.conn, m3ua.NewSSNM(m3ua.TypeDAVA, nil, m3ua.AffectedPC{PC: 2999}))
+	for i := 0; i < 500 && p.asp.cfg.Stats.Dropped.Load() == 0; i++ {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if p.asp.cfg.Stats.Dropped.Load() != 1 || p.dest.Available(2999) || p.dest.Len() != 1 {
+		t.Fatalf("unscreened pc accepted: dropped=%d len=%d", p.asp.cfg.Stats.Dropped.Load(), p.dest.Len())
+	}
+}
+
+func TestDestTableCap(t *testing.T) {
+	d := NewDestTableLimit(2)
+	if !d.Set(1, DestAvailable) || !d.Set(2, DestAvailable) {
+		t.Fatal("set within cap failed")
+	}
+	if d.Set(3, DestAvailable) || d.SetCongested(3, true) || d.Len() != 2 {
+		t.Fatal("table grew past cap")
+	}
+	if !d.Set(1, DestUnavailable) { // existing entries remain updatable
+		t.Fatal("update of existing entry refused")
+	}
+}
+
+func TestUnsolicitedAcksIgnoredOnSGSide(t *testing.T) {
+	c1, c2 := m3ua.Pipe()
+	sg := NewASP(c1, ASPConfig{Name: "sg-side"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = sg.Run(ctx) }()
+	drain := func() {
+		for {
+			if _, err := c2.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}
+	go drain()
+
+	// Unsolicited ACKs while Down must not change state.
+	_ = m3ua.Send(c2, m3ua.NewASPSM(m3ua.TypeASPUPAck))
+	_ = m3ua.Send(c2, m3ua.NewASPTM(m3ua.TypeASPACAck))
+	time.Sleep(50 * time.Millisecond)
+	if sg.State() != ASPDown {
+		t.Fatalf("state = %v after unsolicited ACKs", sg.State())
+	}
+
+	// Properly up (Inactive); an unsolicited ASPAC-ACK must not activate.
+	_ = m3ua.Send(c2, m3ua.NewASPSM(m3ua.TypeASPUP))
+	waitState(t, sg, ASPInactive)
+	_ = m3ua.Send(c2, m3ua.NewASPTM(m3ua.TypeASPACAck))
+	time.Sleep(50 * time.Millisecond)
+	if sg.State() != ASPInactive {
+		t.Fatalf("state = %v, want inactive", sg.State())
+	}
+	if sg.cfg.Stats.Unexpected.Load() != 3 {
+		t.Fatalf("unexpected = %d", sg.cfg.Stats.Unexpected.Load())
+	}
+}
+
+func TestASPRoleRejectsUnsolicitedAck(t *testing.T) {
+	c1, c2 := m3ua.Pipe()
+	asp := NewASP(c1, ASPConfig{Name: "asp-side", Role: RoleASP})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = asp.Run(ctx) }()
+	go func() {
+		for {
+			if _, err := c2.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	_ = m3ua.Send(c2, m3ua.NewASPSM(m3ua.TypeASPUPAck)) // we never sent ASPUP
+	time.Sleep(50 * time.Millisecond)
+	if asp.State() != ASPDown {
+		t.Fatalf("state = %v", asp.State())
+	}
+}
+
+func TestASPUPTimeoutClosesIdleAssociation(t *testing.T) {
+	c1, c2 := m3ua.Pipe()
+	defer c2.Close()
+	sg := NewASP(c1, ASPConfig{Name: "idle", ASPUPTimeout: 30 * time.Millisecond}) // no heartbeat
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = sg.Run(ctx) }()
+	select {
+	case <-sg.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("association that never sent ASPUP was not closed")
+	}
+}
+
+func TestDataRoutingContextEnforced(t *testing.T) {
+	c1, c2 := m3ua.Pipe()
+	got := make(chan *m3ua.ProtocolData, 2)
+	sg := NewASP(c1, ASPConfig{Name: "rc", AllowedRCs: []uint32{1},
+		OnData: func(_ *ASP, d *m3ua.ProtocolData) { got <- d }})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = sg.Run(ctx) }()
+	_ = m3ua.Send(c2, m3ua.NewASPSM(m3ua.TypeASPUP))
+	_, _ = m3ua.Recv(c2)
+	_ = m3ua.Send(c2, m3ua.NewASPTM(m3ua.TypeASPAC, m3ua.RoutingContextParam(1)))
+	_, _ = m3ua.Recv(c2)
+	waitState(t, sg, ASPActive)
+
+	bad := uint32(42)
+	for _, rc := range []*uint32{nil, &bad} { // missing and wrong RC
+		_ = m3ua.Send(c2, m3ua.NewData(&m3ua.ProtocolData{OPC: 1, DPC: 2}, rc))
+		if m, err := m3ua.Recv(c2); err != nil || m.Type != m3ua.TypeERR {
+			t.Fatalf("got %v %v", m, err)
+		}
+	}
+	if sg.cfg.Stats.Dropped.Load() != 2 {
+		t.Fatalf("dropped = %d", sg.cfg.Stats.Dropped.Load())
+	}
+	good := uint32(1)
+	_ = m3ua.Send(c2, m3ua.NewData(&m3ua.ProtocolData{OPC: 1, DPC: 2}, &good))
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("valid-RC data not delivered")
+	}
 }
 
 func waitDest(t *testing.T, d *DestTable, pc uint32, want DestState) {

@@ -36,27 +36,53 @@ type destEntry struct {
 // DestTable tracks DPC availability (DUNA/DAVA/DUPU/SCON). Safe for
 // concurrent use.
 type DestTable struct {
-	mu sync.RWMutex
-	m  map[uint32]destEntry
+	mu  sync.RWMutex
+	m   map[uint32]destEntry
+	max int
 }
 
-// NewDestTable returns an empty table.
-func NewDestTable() *DestTable { return &DestTable{m: map[uint32]destEntry{}} }
+// DefaultMaxDestEntries bounds the table so a peer cannot grow it without limit.
+const DefaultMaxDestEntries = 65536
+
+// NewDestTable returns an empty table bounded by DefaultMaxDestEntries.
+func NewDestTable() *DestTable { return NewDestTableLimit(DefaultMaxDestEntries) }
+
+// NewDestTableLimit returns an empty table holding at most max entries.
+func NewDestTableLimit(max int) *DestTable {
+	return &DestTable{m: map[uint32]destEntry{}, max: max}
+}
 
 // Set records the state of pc and clears congestion on availability changes.
-func (t *DestTable) Set(pc uint32, s DestState) {
+// It returns false (and changes nothing) if pc is new and the table is full.
+func (t *DestTable) Set(pc uint32, s DestState) bool {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.m[pc]; !ok && len(t.m) >= t.max {
+		return false
+	}
 	t.m[pc] = destEntry{state: s}
-	t.mu.Unlock()
+	return true
 }
 
-// SetCongested marks congestion for pc.
-func (t *DestTable) SetCongested(pc uint32, c bool) {
+// SetCongested marks congestion for pc. It returns false if pc is new and the
+// table is full.
+func (t *DestTable) SetCongested(pc uint32, c bool) bool {
 	t.mu.Lock()
-	e := t.m[pc]
+	defer t.mu.Unlock()
+	e, ok := t.m[pc]
+	if !ok && len(t.m) >= t.max {
+		return false
+	}
 	e.congested = c
 	t.m[pc] = e
-	t.mu.Unlock()
+	return true
+}
+
+// Len returns the number of tracked destinations.
+func (t *DestTable) Len() int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return len(t.m)
 }
 
 // State returns the state of pc (unavailable if unknown).

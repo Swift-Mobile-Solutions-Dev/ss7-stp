@@ -29,7 +29,20 @@ type Section struct {
 	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"`
 	HeartbeatTimeout  time.Duration `yaml:"heartbeat_timeout"`
 	RoutingContexts   []uint32      `yaml:"routing_contexts"`
+
+	// ASPUPTimeout closes associations that stay ASP-Down this long (default 30s).
+	ASPUPTimeout time.Duration `yaml:"aspup_timeout"`
+	// MaxAssociations caps concurrent associations in total (default 256).
+	MaxAssociations int `yaml:"max_associations"`
+	// MaxAssociationsPerPeer caps concurrent associations per peer (default 4).
+	MaxAssociationsPerPeer int `yaml:"max_associations_per_peer"`
 }
+
+// Defaults applied when the corresponding Section field is zero.
+const (
+	DefaultMaxAssociations        = 256
+	DefaultMaxAssociationsPerPeer = 4
+)
 
 // Parse strictly decodes the STP configuration (unknown fields are errors).
 func Parse(data []byte) (*Config, error) {
@@ -70,6 +83,9 @@ func (c *Config) Validate() error {
 	}
 	if s.HeartbeatInterval < 0 || s.HeartbeatTimeout < 0 {
 		return errors.New("stp heartbeat durations must not be negative")
+	}
+	if s.ASPUPTimeout < 0 || s.MaxAssociations < 0 || s.MaxAssociationsPerPeer < 0 {
+		return errors.New("stp aspup_timeout and association limits must not be negative")
 	}
 	return nil
 }

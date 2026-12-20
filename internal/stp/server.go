@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,8 +32,11 @@ type Server struct {
 	Rejected atomic.Uint64
 	ready    atomic.Bool
 
-	mu  sync.Mutex
-	ass map[string]*AS
+	active atomic.Int64 // accepted connections currently being served
+
+	mu   sync.Mutex
+	ass  map[string]*AS
+	live map[string]map[*ASP]ASPState // live associations per peer name
 }
 
 // NewServer builds a Server.
@@ -40,7 +44,7 @@ func NewServer(store *config.Store[*Config], log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{Store: store, Registry: peer.NewRegistry(), Dest: NewDestTable(), Stats: &Stats{}, Log: log, ass: map[string]*AS{}}
+	return &Server{Store: store, Registry: peer.NewRegistry(), Dest: NewDestTable(), Stats: &Stats{}, Log: log, ass: map[string]*AS{}, live: map[string]map[*ASP]ASPState{}}
 }
 
 func (s *Server) as(name string) *AS {
@@ -68,34 +72,83 @@ func (s *Server) Serve(ctx context.Context, ln m3ua.Listener) error {
 			}
 			return err
 		}
+		// Bound goroutines/associations before spawning anything.
+		max := int64(DefaultMaxAssociations)
+		if snap := s.Store.Load(); snap != nil && snap.Value.STP.MaxAssociations > 0 {
+			max = int64(snap.Value.STP.MaxAssociations)
+		}
+		if s.active.Add(1) > max {
+			s.active.Add(-1)
+			s.reject(c.RemoteAddr(), "total association limit")
+			_ = c.Close()
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer s.active.Add(-1)
 			s.handleConn(ctx, c)
 		}()
 	}
 }
 
-func remoteIP(a net.Addr) (netip.Addr, bool) {
+// remoteIPs returns every remote address of the association. SCTP
+// multi-homed addresses print as "ip1/ip2:port" (IPv6 as "[ip]"); all of them
+// are returned and ok is false if any cannot be parsed or none are present.
+func remoteIPs(a net.Addr) ([]netip.Addr, bool) {
 	if a == nil {
-		return netip.Addr{}, false
+		return nil, false
 	}
 	if ta, ok := a.(interface{ AddrPort() netip.AddrPort }); ok {
-		return ta.AddrPort().Addr(), true
+		return []netip.Addr{ta.AddrPort().Addr()}, true
 	}
-	h, _, err := net.SplitHostPort(a.String())
-	if err != nil {
-		h = a.String()
+	str := a.String()
+	h := str
+	if i := strings.LastIndexByte(str, ':'); i >= 0 && !strings.HasSuffix(str, "]") {
+		h = str[:i]
 	}
-	// SCTP multi-homed addresses print as "ip1/ip2:port"; use the primary.
-	for i := 0; i < len(h); i++ {
-		if h[i] == '/' {
-			h = h[:i]
-			break
+	var out []netip.Addr
+	for _, part := range strings.Split(h, "/") {
+		part = strings.TrimSuffix(strings.TrimPrefix(part, "["), "]")
+		ip, err := netip.ParseAddr(part)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, ip)
+	}
+	return out, len(out) > 0
+}
+
+// peerState aggregates all live associations of a peer into the registry:
+// Up if any is Active, Degraded if any is Inactive, otherwise Down. Callers
+// hold s.mu.
+func (s *Server) peerState(name string) {
+	st := peer.Down
+	for _, v := range s.live[name] {
+		switch v {
+		case ASPActive:
+			st = peer.Up
+		case ASPInactive:
+			if st != peer.Up {
+				st = peer.Degraded
+			}
 		}
 	}
-	ip, err := netip.ParseAddr(h)
-	return ip, err == nil
+	s.Registry.SetState(name, st)
+}
+
+func (s *Server) allowPC(pc uint32) bool {
+	snap := s.Store.Load()
+	if snap == nil {
+		return false
+	}
+	al, err := allowlist.New(allowlist.Spec{PointCodes: snap.Value.Allowlist.PointCodes})
+	return err == nil && al.AllowPointCode(pc)
+}
+
+func (s *Server) reject(remote any, why string) {
+	s.Rejected.Add(1)
+	s.Log.Warn("association rejected", "remote", remote, "reason", why)
 }
 
 func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
@@ -106,27 +159,72 @@ func (s *Server) handleConn(ctx context.Context, c m3ua.Conn) {
 		return
 	}
 	cfg := snap.Value
-	ip, ok := remoteIP(c.RemoteAddr())
+	ips, ok := remoteIPs(c.RemoteAddr())
 	if !ok {
 		s.Rejected.Add(1)
 		return
 	}
-	name, known := cfg.PeerForAddr(ip)
 	al, err := allowlist.New(allowlist.Spec{CIDRs: cfg.Allowlist.CIDRs})
-	if !known || err != nil || !al.AllowAddr(ip) {
-		s.Rejected.Add(1)
-		s.Log.Warn("association rejected", "remote", ip.String())
+	if err != nil {
+		s.reject(ips, "allowlist")
 		return
+	}
+	// Every remote address of a (possibly multi-homed) association must be
+	// allowlisted and belong to the same configured peer.
+	var name string
+	for i, ip := range ips {
+		n, known := cfg.PeerForAddr(ip)
+		if !known || !al.AllowAddr(ip) || (i > 0 && n != name) {
+			s.reject(ips, "address not allowed")
+			return
+		}
+		name = n
+	}
+	perPeer := cfg.STP.MaxAssociationsPerPeer
+	if perPeer == 0 {
+		perPeer = DefaultMaxAssociationsPerPeer
 	}
 	asp := NewASP(c, ASPConfig{
 		Name: name, Heartbeat: cfg.STP.HeartbeatInterval, BeatTimeout: cfg.STP.HeartbeatTimeout,
 		Registry: s.Registry, Logger: s.Log, Dest: s.Dest, Stats: s.Stats,
 		AllowedRCs: cfg.STP.RoutingContexts, OnData: s.onData,
+		AllowPC: s.allowPC, ASPUPTimeout: cfg.STP.ASPUPTimeout,
+		OnState: func(a *ASP, st ASPState) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if _, live := s.live[name][a]; live {
+				s.live[name][a] = st
+				s.peerState(name)
+			}
+		},
 	})
+	s.mu.Lock()
+	if len(s.live[name]) >= perPeer {
+		s.mu.Unlock()
+		s.reject(name, "per-peer association limit")
+		return
+	}
+	if s.live[name] == nil {
+		s.live[name] = map[*ASP]ASPState{}
+	}
+	s.live[name][asp] = ASPDown
+	s.mu.Unlock()
+
 	s.as(name).Track(asp)
 	s.Log.Info("association established", "peer", name)
 	err = asp.Run(ctx)
-	s.Registry.RecordRestart(name)
+
+	s.mu.Lock()
+	delete(s.live[name], asp)
+	last := len(s.live[name]) == 0
+	if last {
+		delete(s.live, name)
+	}
+	s.peerState(name)
+	s.mu.Unlock()
+	if last { // only the final association's loss is a peer restart
+		s.Registry.RecordRestart(name)
+	}
 	s.Log.Info("association closed", "peer", name, "err", err)
 }
 

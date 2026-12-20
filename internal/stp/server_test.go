@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/config"
+	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/peer"
 	"github.com/Swift-Mobile-Solutions-Dev/ss7-stp/internal/m3ua"
 )
 
@@ -107,7 +108,8 @@ func TestServerAcceptsKnownPeer(t *testing.T) {
 		t.Fatalf("got %v %v", m, err)
 	}
 	// DATA from a point code outside the allowlist is dropped.
-	_ = m3ua.Send(b, m3ua.NewData(&m3ua.ProtocolData{OPC: 9999, DPC: 1000}, nil))
+	rc := uint32(1)
+	_ = m3ua.Send(b, m3ua.NewData(&m3ua.ProtocolData{OPC: 9999, DPC: 1000}, &rc))
 	deadline := time.Now().Add(2 * time.Second)
 	for s.Stats.Dropped.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
@@ -117,6 +119,77 @@ func TestServerAcceptsKnownPeer(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+type strAddr string
+
+func (strAddr) Network() string  { return "sctp" }
+func (s strAddr) String() string { return string(s) }
+
+func TestRemoteIPsMultiHomed(t *testing.T) {
+	ips, ok := remoteIPs(strAddr("198.51.100.10/192.0.2.99:2905"))
+	if !ok || len(ips) != 2 || ips[1].String() != "192.0.2.99" {
+		t.Fatalf("%v %v", ips, ok)
+	}
+	if ips, ok = remoteIPs(strAddr("[2001:db8::1]/198.51.100.10:2905")); !ok || len(ips) != 2 {
+		t.Fatalf("%v %v", ips, ok)
+	}
+	if _, ok = remoteIPs(strAddr("198.51.100.10/bogus:2905")); ok {
+		t.Fatal("unparsable address accepted")
+	}
+}
+
+func TestServerRejectsIfAnyRemoteAddrNotAllowed(t *testing.T) {
+	s := newTestServer(t)
+	a, b := m3ua.Pipe()
+	defer b.Close()
+	// Primary is a known peer; the secondary address is not allowlisted.
+	s.handleConn(context.Background(), fakeConn{a, strAddr("198.51.100.10/192.0.2.99:2905")})
+	if s.Rejected.Load() != 1 {
+		t.Fatalf("rejected = %d", s.Rejected.Load())
+	}
+}
+
+func TestServerPerPeerLimitAndRegistry(t *testing.T) {
+	s := newTestServer(t)
+	cfg := s.Store.Load().Value
+	cfg.STP.MaxAssociationsPerPeer = 2
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr := &net.TCPAddr{IP: net.ParseIP("198.51.100.10"), Port: 2905}
+	var peers []m3ua.Conn
+	dones := make([]chan struct{}, 3)
+	for i := range dones {
+		a, b := m3ua.Pipe()
+		peers = append(peers, b)
+		dones[i] = make(chan struct{})
+		go func() { s.handleConn(ctx, fakeConn{a, addr}); close(dones[i]) }()
+		if i < 2 {
+			_ = m3ua.Send(b, m3ua.NewASPSM(m3ua.TypeASPUP))
+			if m, err := m3ua.Recv(b); err != nil || m.Type != m3ua.TypeASPUPAck {
+				t.Fatalf("assoc %d: %v %v", i, m, err)
+			}
+		}
+	}
+	select { // third is refused
+	case <-dones[2]:
+	case <-time.After(2 * time.Second):
+		t.Fatal("third association not rejected")
+	}
+	if s.Rejected.Load() != 1 {
+		t.Fatalf("rejected = %d", s.Rejected.Load())
+	}
+	// Closing one association must not mark the peer down while another is live.
+	_ = peers[0].Close()
+	<-dones[0]
+	if i, _ := s.Registry.Get("asp-a"); i.State == peer.Down {
+		t.Fatal("peer marked down while another association is live")
+	}
+	_ = peers[1].Close()
+	<-dones[1]
+	if i, _ := s.Registry.Get("asp-a"); i.State != peer.Down {
+		t.Fatalf("peer state %v, want down", i.State)
+	}
 }
 
 func TestHTTPEndpoints(t *testing.T) {
