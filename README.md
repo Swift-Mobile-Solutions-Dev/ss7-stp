@@ -32,6 +32,26 @@ State changes are announced with `NTFY` (*AS-Inactive*, *AS-Active*, *AS-Pending
 
 On SIGTERM/SIGINT the STP: marks `/readyz` unready, stops accepting associations, sends `NTFY(AS-Inactive)` (SG role) or `ASPIA` (ASP role), refuses new TCAP Begin dialogues (`UDTS`, network congestion) while in-flight dialogues complete for up to `drain_timeout`, then sends `ASPDN` (ASP role) and closes the associations. Metrics: `ss7stp_draining`, `ss7stp_map_drained_total`.
 
+### Zero-GT MO-SMS hairpin (source-OPC MAP routing)
+
+MAP rules accept an optional `source_opcs` list: the rule applies only to messages received from one of those originating point codes (empty = any). Independently, a rule never applies to a message that already arrives from the rule's own `dpc` (loop guard); such a message falls through to plain GTT. Rules sharing the same `(ops, key, prefix)` are allowed only when their `source_opcs` are disjoint; true duplicates are rejected.
+
+This lets the STP intercept `MO-ForwardSM` addressed to a sponsor's SMSC Global Title and hairpin it through a local SMSC without a loop (documentation values only):
+
+```yaml
+stp:
+  map:
+    rules:
+      # Sponsor OPC 2001 -> local SMSC DPC 2002 (key: SMSC address in the MAP argument).
+      - {name: mo-sms-intercept, ops: [46], key: sca, prefix: "9999940", dpc: 2002, ssn: 8, source_opcs: [2001]}
+  gtt:
+    rules:
+      # Hairpinned leg (from OPC 2002, same sponsor SMSC GT) -> sponsor SMSC DPC 2004.
+      - {name: sponsor-smsc, np: e164, prefix: "9999940", dests: [{dpc: 2004, ssn: 7}]}
+```
+
+Flow: sponsor (OPC 2001) → STP intercepts → local SMSC (DPC 2002) → local SMSC re-sends `MO-ForwardSM` with the same sponsor SMSC GT → the loop guard skips the intercept rule and GTT forwards it to the sponsor SMSC (DPC 2004).
+
 ## Suite Repositories
 
 - [`gtp-proxy`](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy) — S8 GTPv2-C & GTPv1-U Roaming Proxy

@@ -28,6 +28,10 @@ type MAPRule struct {
 	SSN    uint8  `yaml:"ssn"`
 	// CalledGT optionally replaces the SCCP Called Party GT digits.
 	CalledGT string `yaml:"called_gt"`
+	// SourceOPCs optionally restricts the rule to messages received from these
+	// originating point codes. Rules sharing (ops, key, prefix) must have
+	// disjoint source_opcs.
+	SourceOPCs []uint32 `yaml:"source_opcs"`
 }
 
 // MAPTable compiles the configured rules.
@@ -38,7 +42,7 @@ func (s *Section) MAPTable() (*maprouter.Table, error) {
 		if err != nil {
 			return nil, fmt.Errorf("stp.map.rules %q: %w", r.Name, err)
 		}
-		rules = append(rules, maprouter.Rule{Name: r.Name, Ops: r.Ops, Key: k, Prefix: r.Prefix, DPC: r.DPC, SSN: r.SSN, CalledGT: r.CalledGT})
+		rules = append(rules, maprouter.Rule{Name: r.Name, Ops: r.Ops, Key: k, Prefix: r.Prefix, DPC: r.DPC, SSN: r.SSN, CalledGT: r.CalledGT, SourceOPCs: r.SourceOPCs})
 	}
 	return maprouter.Build(rules)
 }
