@@ -70,6 +70,42 @@ type Rule struct {
 	SSN uint8
 	// CalledGT, if non-empty, replaces the Called Party GT digits.
 	CalledGT string
+	// SourceOPCs, if non-empty, restricts the rule to messages received from
+	// one of these originating point codes. Empty matches any source OPC
+	// (except the automatic loop guard: a rule never applies to a message
+	// that already arrives from the rule's own DPC).
+	SourceOPCs []uint32
+}
+
+func (r *Rule) applies(from uint32) bool {
+	if r.DPC == from {
+		return false // loop guard
+	}
+	if len(r.SourceOPCs) == 0 {
+		return true
+	}
+	for _, pc := range r.SourceOPCs {
+		if pc == from {
+			return true
+		}
+	}
+	return false
+}
+
+// disjoint reports whether two source-OPC scopes can never match the same
+// message. An empty scope matches everything, so it is never disjoint.
+func disjoint(a, b []uint32) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 type opKey struct {
@@ -81,7 +117,9 @@ type opKey struct {
 type Table struct {
 	tries map[opKey]*routing.DigitTrie
 	rules map[string]Rule
-	n     int
+	// groups holds the rule names sharing one (op, key, prefix), in config order.
+	groups map[string][]string
+	n      int
 }
 
 // Len returns the number of rules.
@@ -89,8 +127,7 @@ func (t *Table) Len() int { return t.n }
 
 // Build validates and compiles rules.
 func Build(rules []Rule) (*Table, error) {
-	t := &Table{tries: map[opKey]*routing.DigitTrie{}, rules: map[string]Rule{}}
-	seen := map[string]string{}
+	t := &Table{tries: map[opKey]*routing.DigitTrie{}, rules: map[string]Rule{}, groups: map[string][]string{}}
 	for i, r := range rules {
 		if r.Name == "" {
 			return nil, fmt.Errorf("maprouter: rule %d: name required", i)
@@ -107,6 +144,11 @@ func Build(rules []Rule) (*Table, error) {
 		if r.DPC == 0 || r.DPC > 0x3FFF {
 			return nil, fmt.Errorf("maprouter: rule %q: DPC %d must be in 1..16383", r.Name, r.DPC)
 		}
+		for _, pc := range r.SourceOPCs {
+			if pc == 0 || pc > 0x3FFF {
+				return nil, fmt.Errorf("maprouter: rule %q: source OPC %d must be in 1..16383", r.Name, pc)
+			}
+		}
 		ops := r.Ops
 		for _, op := range ops {
 			if !Supported(op) {
@@ -122,16 +164,22 @@ func Build(rules []Rule) (*Table, error) {
 		for _, op := range ops {
 			ok := opKey{op, r.Key}
 			id := fmt.Sprintf("%d/%d/%s", op, r.Key, r.Prefix)
-			if prev, dup := seen[id]; dup {
-				return nil, fmt.Errorf("maprouter: rule %q duplicates %s prefix %q of %q", r.Name, r.Key, r.Prefix, prev)
+			for _, prev := range t.groups[id] {
+				if !disjoint(t.rules[prev].SourceOPCs, r.SourceOPCs) {
+					return nil, fmt.Errorf("maprouter: rule %q duplicates %s prefix %q of %q", r.Name, r.Key, r.Prefix, prev)
+				}
 			}
-			seen[id] = r.Name
+			first := len(t.groups[id]) == 0
+			t.groups[id] = append(t.groups[id], r.Name)
+			if !first {
+				continue // trie entry already present for this group
+			}
 			tr := t.tries[ok]
 			if tr == nil {
 				tr = routing.NewDigitTrie()
 				t.tries[ok] = tr
 			}
-			if err := tr.Insert(routing.Route{Match: r.Prefix, Target: r.Name, Name: r.Name}); err != nil {
+			if err := tr.Insert(routing.Route{Match: r.Prefix, Target: id, Name: r.Name}); err != nil {
 				return nil, fmt.Errorf("maprouter: rule %q: %w", r.Name, err)
 			}
 		}
@@ -141,15 +189,24 @@ func Build(rules []Rule) (*Table, error) {
 	return t, nil
 }
 
-func (t *Table) lookup(k *Keys) (Rule, bool) {
+// lookup returns the rule matching k that applies to a message from point
+// code from. Rules targeting from itself are skipped (loop guard), as are
+// rules scoped to other source OPCs.
+func (t *Table) lookup(k *Keys, from uint32) (Rule, bool) {
 	for kind := KeyIMSI; kind <= KeySCA; kind++ {
 		v := kind.of(k)
 		tr := t.tries[opKey{k.Op, kind}]
 		if v == "" || tr == nil {
 			continue
 		}
-		if r, ok := tr.Lookup(v); ok {
-			return t.rules[r.Target], true
+		r, ok := tr.Lookup(v)
+		if !ok {
+			continue
+		}
+		for _, name := range t.groups[r.Target] {
+			if rule := t.rules[name]; rule.applies(from) {
+				return rule, true
+			}
 		}
 	}
 	return Rule{}, false
@@ -250,7 +307,7 @@ func (r *Router) routeBegin(m *sccp.Message, t *tcap.Message, from uint32, av gt
 			r.Stats.Malformed.Add(1)
 			return nil, nil
 		}
-		rule, found := r.tbl.Load().lookup(&keys)
+		rule, found := r.tbl.Load().lookup(&keys, from)
 		if !found {
 			continue
 		}

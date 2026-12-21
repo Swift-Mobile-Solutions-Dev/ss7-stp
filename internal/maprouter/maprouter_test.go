@@ -332,6 +332,79 @@ func TestBuildRejects(t *testing.T) {
 	}
 }
 
+// hairpinRouter builds a router from rules for the zero-GT MO-SMS hairpin tests.
+func hairpinRouter(t *testing.T, rules ...Rule) *Router {
+	t.Helper()
+	tbl, err := Build(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(tbl, nil)
+}
+
+func moBegin(t *testing.T, otid byte) *sccp.Message {
+	t.Helper()
+	return toSCCP(t, begin(OpMOForwardSM, otid, imsiA, msisdn, scaX), scaX)
+}
+
+func TestLoopGuardFallsThroughToGTT(t *testing.T) {
+	const pcLocal, pcSponsor = 4001, 4002
+	r := hairpinRouter(t, Rule{Name: "intercept", Ops: []int{OpMOForwardSM}, Key: KeySCA, Prefix: "99999000", DPC: pcLocal, SSN: 8})
+	d, err := r.Route(moBegin(t, 1), pcSponsor, nil)
+	if err != nil || d == nil || d.DPC != pcLocal {
+		t.Fatalf("sponsor leg: %+v %v", d, err)
+	}
+	// The hairpinned leg arrives from the rule's own DPC: no MAP routing.
+	d, err = r.Route(moBegin(t, 2), pcLocal, nil)
+	if err != nil || d != nil {
+		t.Fatalf("hairpin leg looped: %+v %v", d, err)
+	}
+	if r.Stats.Routed.Load() != 1 || r.Stats.Passed.Load() != 1 {
+		t.Errorf("stats routed=%d passed=%d", r.Stats.Routed.Load(), r.Stats.Passed.Load())
+	}
+}
+
+func TestSourceOPCScoping(t *testing.T) {
+	r := hairpinRouter(t, Rule{Name: "scoped", Ops: []int{OpMOForwardSM}, Key: KeySCA, Prefix: "99999000", DPC: 4001, SourceOPCs: []uint32{4002, 4003}})
+	for _, from := range []uint32{4002, 4003} {
+		if d, err := r.Route(moBegin(t, 1), from, nil); err != nil || d == nil || d.DPC != 4001 {
+			t.Errorf("from %d: %+v %v", from, d, err)
+		}
+	}
+	if d, err := r.Route(moBegin(t, 2), 4009, nil); err != nil || d != nil {
+		t.Errorf("non-matching source routed: %+v %v", d, err)
+	}
+}
+
+func TestDisjointSourceOPCRules(t *testing.T) {
+	base := Rule{Ops: []int{OpMOForwardSM}, Key: KeySCA, Prefix: "99999000"}
+	mk := func(name string, dpc uint32, src ...uint32) Rule {
+		r := base
+		r.Name, r.DPC, r.SourceOPCs = name, dpc, src
+		return r
+	}
+	r := hairpinRouter(t, mk("a", 4001, 4002), mk("b", 4005, 4003))
+	if d, _ := r.Route(moBegin(t, 1), 4002, nil); d == nil || d.DPC != 4001 {
+		t.Errorf("rule a: %+v", d)
+	}
+	if d, _ := r.Route(moBegin(t, 2), 4003, nil); d == nil || d.DPC != 4005 {
+		t.Errorf("rule b: %+v", d)
+	}
+	for name, rs := range map[string][]Rule{
+		"overlap":      {mk("a", 4001, 4002, 4003), mk("b", 4005, 4003)},
+		"both open":    {mk("a", 4001), mk("b", 4005)},
+		"open+scoped":  {mk("a", 4001), mk("b", 4005, 4003)},
+		"scoped+open":  {mk("a", 4001, 4003), mk("b", 4005)},
+		"identical":    {mk("a", 4001, 4002), mk("b", 4001, 4002)},
+		"bad source":   {mk("a", 4001, 0)},
+		"bad source 2": {mk("a", 4001, 1<<14)},
+	} {
+		if _, err := Build(rs); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
 func TestTrackerTTLAndBound(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var mu sync.Mutex
